@@ -1,6 +1,8 @@
 // Financieel overzicht. Pure JS + SVG, geen externe requests behalve /api/finance.
 // Schema: zie FINANCE.md. Alle tekst uit de data gaat via esc() de DOM in.
 
+import { monthlyAmount } from './interval.js?v=1';
+
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
@@ -345,16 +347,11 @@ function renderPayments() {
 }
 
 /* ---------------- Abonnementen ---------------- */
-const PER_MONTH = {
-  wekelijks: 52 / 12, tweewekelijks: 26 / 12, maandelijks: 1, tweemaandelijks: 1 / 2,
-  driemaandelijks: 1 / 3, kwartaal: 1 / 3, trimestrieel: 1 / 3, halfjaarlijks: 1 / 6, jaarlijks: 1 / 12,
-};
 function renderSubscriptions() {
   const list = (Array.isArray(state.data.subscriptions) ? state.data.subscriptions : []).filter(Boolean);
   if (!list.length) { $('subs').innerHTML = '<p class="empty">Geen abonnementen gevonden.</p>'; return; }
   const rows = list.map((s) => {
-    const f = PER_MONTH[String(s.interval || '').toLowerCase()];
-    return { ...s, amount: Math.abs(num(s.amount)), monthly: f == null ? null : Math.abs(num(s.amount)) * f };
+    return { ...s, amount: Math.abs(num(s.amount)), monthly: monthlyAmount(s.amount, s.interval) };
   }).sort((a, b) => (b.monthly ?? -1) - (a.monthly ?? -1));
   const perMonth = rows.reduce((s, r) => s + (r.monthly ?? 0), 0);
   const unknown = rows.filter((r) => r.monthly == null).length;

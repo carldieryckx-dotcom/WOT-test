@@ -50,7 +50,16 @@ Alle velden behalve `updated`, `period` en `months` mogen ontbreken of leeg zijn
 - `type: 'excluded'` (interne overschrijvingen, spaarbewegingen) telt niet mee in totalen en grafieken; de lijst toont ze enkel met de schakelaar *Uitgesloten tonen*.
 - `networth.total` bevat ook de zichtrekeningen; `parts` telt dus niet op tot het totaal. `estimated: true` = teruggerekend (open bolletje + stippellijn).
 - `payments.status`: `open`, `betaald` of `onbekend`. Open betalingen met een vervaldag vóór vandaag (Brussel) worden als achterstallig gemarkeerd.
-- `subscriptions.interval`: `wekelijks`, `tweewekelijks`, `maandelijks`, `tweemaandelijks`, `driemaandelijks` (of `kwartaal`/`trimestrieel`), `halfjaarlijks`, `jaarlijks`. Andere waarden tellen niet mee in het maandtotaal.
+- `subscriptions.interval` (hoofdletterongevoelig, zie `finance/interval.js`):
+  - wekelijks: `wekelijks`, `week`, `weekly`
+  - tweewekelijks: `tweewekelijks`, `tweeweken`, `2-wekelijks`, `biweekly`, `fortnightly`
+  - maandelijks: `maandelijks`, `maand`, `monthly`, `month`
+  - tweemaandelijks: `tweemaandelijks`, `tweemaanden`, `2-maandelijks`
+  - per kwartaal: `driemaandelijks`, `kwartaal`, `trimestrieel`, `trimester`, `quarterly`, `quarter`
+  - halfjaarlijks: `halfjaarlijks`, `halfjaar`, `semiannual`, `semiannually`, `semi-annual`, `semi-annually`, `halfyearly`, `half-yearly`
+  - jaarlijks: `jaarlijks`, `jaar`, `yearly`, `year`, `annual`, `annually`
+
+  Andere of ontbrekende waarden tellen niet mee in het maand- en jaartotaal; de pagina toont dan een voetnoot.
 
 ## Server (DRX)
 
