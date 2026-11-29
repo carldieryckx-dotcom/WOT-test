@@ -1,6 +1,8 @@
 // Marathon training plan generator (pure functions, no DOM, no network).
 // Builds a periodised plan from the start date to race day:
 //   base → build → peak → taper, with a cutback week every 4th week.
+// Volume starts near the runner's current level and grows gradually; the taper is
+// computed from the planned peak week, not from the peakWeeklyKm setting.
 
 export const RACE = {
   name: 'Skylux Marathon Kortrijk',
@@ -146,6 +148,60 @@ function phaseList(n) {
 
 export const PHASE_LABELS = { base: 'Basis', build: 'Opbouw', peak: 'Piek', taper: 'Taper' };
 
+// --- Progression rules (issue #16) ---
+// Week 1 starts one regular step above currentWeeklyKm. After that a regular week may grow by
+// 10 %, but at least 2 km: at 8 km/week 10 % is only 800 m, so the floor keeps the build-up moving
+// with one extra short jog per week. Every 4th week in base/build is a cutback (80 %).
+export const STEP_PCT = 0.1;
+export const STEP_MIN_KM = 2;
+export const CUTBACK_FACTOR = 0.8;
+export const MIN_RUN_KM = 2;   // shortest planned run
+export const MIN_LONG_KM = 4;  // shortest long run
+/** Highest planned volume allowed for the week after a regular week of `prev` km. */
+export const maxNextWeekKm = (prev) => prev + Math.max(prev * STEP_PCT, STEP_MIN_KM);
+// Taper, relative to the *planned* peak week and longest run (not to peakWeeklyKm).
+export const TAPER = { 2: { vol: 0.75, long: 0.8 }, 1: { vol: 0.55, long: 0.55 } };
+
+const floor05 = (x) => Math.floor(x * 2 + 1e-9) / 2;
+
+/**
+ * Quality session for the Wednesday slot. When the week has less room than the full session
+ * (early weeks, low volume), a lighter version of the same kind is planned.
+ */
+function qualitySession(phase, q, km, nominal) {
+  let [title, detail, , paceKey] = q;
+  // Within 1,5 km of the full session the full session stays (its km are approximate anyway).
+  if (km < 4 || km < nominal - 1.5) {
+    if (km < 4 || title === 'Rustig + strides') {
+      title = 'Rustig + strides';
+      detail = 'Rustige loop met 4 × 100 m versnellingen op het einde';
+      paceKey = 'easy';
+    } else if (phase === 'base') {
+      title = 'Korte fartlek';
+      detail = `${clamp(Math.floor((km - 2) / 0.35), 4, 10)} × 1′ vlot / 1′ rustig, met 1 km in- en uitlopen`;
+      paceKey = 'tempo';
+    } else if (phase === 'taper') {
+      title = 'Scherpte';
+      detail = `${clamp(Math.floor(km - 3), 2, 4)} × 1 km op marathontempo, 2′ dribbel, met 1,5 km in- en uitlopen`;
+      paceKey = 'marathon';
+    } else if (paceKey === 'interval') {
+      title = 'Korte intervallen';
+      detail = `${clamp(Math.floor((km - 3) / 1.2), 2, 6)} × 800 m op 10K-tempo, 90″ dribbel, met 1,5 km in- en uitlopen`;
+    } else {
+      const min = clamp(5 * Math.floor((km - 3) / 0.19 / 5), 10, 40);
+      title = 'Korte tempo';
+      detail = min > 25
+        ? `2 × ${min / 2}′ op drempeltempo, 3′ dribbel, met 1,5 km in- en uitlopen`
+        : `${min}′ op drempeltempo, met 1,5 km in- en uitlopen`;
+      paceKey = 'tempo';
+    }
+  }
+  const type = title === 'Rustig + strides' || paceKey === 'easy' ? 'easy'
+    : phase === 'base' ? 'fartlek'
+    : paceKey === 'marathon' ? 'mp' : paceKey;
+  return { title, detail, paceKey, type };
+}
+
 export function buildPlan(rawSettings) {
   const s = normaliseSettings(rawSettings);
   const start = mondayOf(s.startDate);
@@ -155,55 +211,58 @@ export function buildPlan(rawSettings) {
   const paces = pacesFor(s.goalTime);
   const layout = LAYOUTS[s.runsPerWeek];
   const firstPeak = phases.indexOf('peak');
+  const isCutback = (i) => (phases[i] === 'base' || phases[i] === 'build') && i % 4 === 3;
 
   // --- weekly volume and long-run targets ---
+  const k = s.runsPerWeek - 1; // runs besides the long run
+  const minWeek = MIN_LONG_KM + k * MIN_RUN_KM;
+  // Long run: at most half the week + 1 km, and leave every other run at least MIN_RUN_KM.
+  const longCap = (vol) => Math.min(vol - k * MIN_RUN_KM, vol * 0.5 + 1);
   const volumes = [];
   const longs = [];
-  let lastBuildVol = s.currentWeeklyKm;
+  let lastVol = s.currentWeeklyKm;
   let lastLong = s.currentLongRunKm;
-  let qCount = { base: 0, build: 0, peak: 0, taper: 0 };
+  let peakVol = 0, peakLong = 0;
 
   for (let i = 0; i < n; i++) {
     const phase = phases[i];
     const weeksToRace = n - 1 - i;
-    const cutback = (phase === 'base' || phase === 'build') && i % 4 === 3;
     let vol, long;
     if (phase === 'taper') {
-      const f = weeksToRace === 2 ? 0.75 : weeksToRace === 1 ? 0.55 : 0.3;
-      vol = s.peakWeeklyKm * f;
-      long = weeksToRace === 2 ? Math.min(24, lastLong) : weeksToRace === 1 ? Math.min(18, lastLong) : RACE.distanceKm;
-    } else if (phase === 'peak') {
-      vol = Math.min(s.peakWeeklyKm, lastBuildVol * 1.1);
-      lastBuildVol = vol;
-      const target = [30, 32, 32][i - firstPeak] ?? 32;
-      long = Math.min(target, lastLong + 3);
-      lastLong = long;
-    } else {
-      const progress = firstPeak > 0 ? i / firstPeak : 1;
-      const target = s.currentWeeklyKm + (s.peakWeeklyKm - s.currentWeeklyKm) * progress;
-      const built = Math.min(target, lastBuildVol * 1.1, s.peakWeeklyKm);
-      if (cutback) {
-        vol = built * 0.75;
-        long = Math.max(8, lastLong * 0.7);
+      if (weeksToRace === 0) {
+        vol = 0; // race week: fixed sessions, see below
+        long = RACE.distanceKm;
       } else {
-        vol = Math.max(built, lastBuildVol);
-        lastBuildVol = vol;
-        long = Math.min(30, lastLong + (i === 0 ? 1 : 2));
-        lastLong = long;
+        const t = TAPER[weeksToRace] || TAPER[2];
+        vol = Math.max(minWeek, floor05(peakVol * t.vol));
+        long = floor05(Math.min(peakLong * t.long, longCap(vol)));
       }
+    } else if (isCutback(i)) {
+      vol = Math.max(minWeek, floor05(lastVol * CUTBACK_FACTOR));
+      long = floor05(Math.min(lastLong * 0.75, longCap(vol)));
+    } else {
+      const ceiling = Math.max(s.peakWeeklyKm, lastVol);
+      vol = Math.max(minWeek, floor05(Math.min(maxNextWeekKm(lastVol), ceiling)));
+      const maxLong = phase === 'peak' ? 32 : 30;
+      long = i === 0 ? s.currentLongRunKm : Math.min(lastLong + 2, maxLong);
+      long = Math.max(MIN_LONG_KM, floor05(Math.min(long, longCap(vol))));
+      lastVol = vol;
+      lastLong = long;
+      peakVol = Math.max(peakVol, vol);
+      peakLong = Math.max(peakLong, long);
     }
-    if (phase !== 'taper' || weeksToRace > 0) long = Math.min(long, Math.max(8, vol * 0.55));
     volumes.push(vol);
     longs.push(long);
   }
 
   // --- days ---
   const weeks = [];
+  const qCount = { base: 0, build: 0, peak: 0, taper: 0 };
   for (let i = 0; i < n; i++) {
     const phase = phases[i];
     const weekStart = addDays(start, i * 7);
     const weeksToRace = n - 1 - i;
-    const cutback = (phase === 'base' || phase === 'build') && i % 4 === 3;
+    const cutback = isCutback(i);
     const days = [];
     const make = (dow, type, km, title, detail, paceKey) => ({
       date: addDays(weekStart, dow),
@@ -218,12 +277,16 @@ export function buildPlan(rawSettings) {
       raceWeek ? 'Vaste spinningles, telt niet als loopje. Raceweek: hou het rustig.' : 'Vaste spinningles, telt niet als loopje');
 
     if (weeksToRace === 0) {
-      // Race week
+      // Race week (small plans: keep the extra runs well under the planned peak)
+      const mpRace = Math.min(6, Math.max(3, floor05(peakVol * 0.15)));
+      const easyRace = Math.min(5, Math.max(MIN_RUN_KM, floor05(peakVol * 0.12)));
+      const mpDetail = mpRace >= 6 ? '1,5 km inlopen, 3 km op marathontempo, 1,5 km uitlopen'
+        : `1 km inlopen, ${mpRace - 2} km op marathontempo, 1 km uitlopen`;
       for (let d = 0; d < 7; d++) {
         if (d === SPINNING_DOW) days.push(spinning(true));
-        else if (d === 0 && s.runsPerWeek >= 5) days.push(make(d, 'easy', 5, null, 'Heel rustig, korte benen', 'easy'));
-        else if (d === 2) days.push(make(d, 'mp', 6, 'Kort marathontempo', '1,5 km inlopen, 3 km op marathontempo, 1,5 km uitlopen', 'marathon'));
-        else if (d === 4) days.push(make(d, 'easy', 5, 'Rustig + strides', 'Rustige loop met 4 × 100 m versnellingen', 'easy'));
+        else if (d === 0 && s.runsPerWeek >= 5) days.push(make(d, 'easy', easyRace, null, 'Heel rustig, korte benen', 'easy'));
+        else if (d === 2) days.push(make(d, 'mp', mpRace, 'Kort marathontempo', mpDetail, 'marathon'));
+        else if (d === 4) days.push(make(d, 'easy', easyRace, 'Rustig + strides', 'Rustige loop met 4 × 100 m versnellingen', 'easy'));
         else if (d === 5 && s.runsPerWeek >= 4) days.push(make(d, 'recovery', 3, 'Shake-out', '20′ heel rustig, startnummer ophalen', 'recovery'));
         else if (d === 6) days.push(make(d, 'race', RACE.distanceKm, RACE.name, `Doel: ${s.goalTime} — start op ${paces.marathon.label}, niet sneller`, 'marathon'));
         else days.push(make(d, 'rest', 0, null, 'Rust, slaap en koolhydraten'));
@@ -232,34 +295,41 @@ export function buildPlan(rawSettings) {
       const qList = QUALITY[phase];
       const q = qList[qCount[phase] % qList.length];
       qCount[phase]++;
-      let qKm = cutback ? q[2] * 0.8 : q[2];
-      // q2: marathon-pace run in build/peak, otherwise easy
-      let mpKm = phase === 'build' ? clamp(6 + Math.floor(i / 2), 6, 12) : phase === 'peak' ? 12 : phase === 'taper' ? 8 : 0;
+      const vol = volumes[i];
       const longKm = longs[i];
       const slots = Object.entries(layout).map(([d, kind]) => [Number(d), kind]).filter(([d]) => d !== SPINNING_DOW);
+      // Quality run: the full session when the week has room for it, otherwise a lighter one.
+      // It takes a bit more than an equal share of what is left after the long run.
+      const nominalQ = cutback ? floor05(q[2] * 0.8) : q[2];
+      const rest = vol - longKm;
+      const qKm = Math.max(MIN_RUN_KM, floor05(Math.min(nominalQ, Math.max(MIN_RUN_KM, (rest * 1.25) / k), rest - (k - 1) * MIN_RUN_KM)));
+      const qs = qualitySession(phase, q, qKm, nominalQ);
+      // q2: marathon-pace run in build/peak, otherwise easy
+      let mpKm = phase === 'build' ? clamp(6 + Math.floor(i / 2), 6, 12) : phase === 'peak' ? 12 : phase === 'taper' ? 8 : 0;
       // Keep the marathon-pace run inside this week's volume budget (easy runs keep at least 5 km)
-      const plainEasy = slots.filter(([, k]) => k === 'easy' || k === 'recovery').length;
-      if (mpKm && slots.some(([, k]) => k === 'q2')) {
-        const budget = volumes[i] - qKm - longKm - plainEasy * 5 - 4;
+      const plainEasy = slots.filter(([, kd]) => kd === 'easy' || kd === 'recovery').length;
+      if (mpKm && slots.some(([, kd]) => kd === 'q2')) {
+        const budget = vol - qKm - longKm - plainEasy * 5 - 4;
         mpKm = budget >= 4 ? Math.min(mpKm, Math.floor(budget)) : 0;
       }
-      const fixed = [];
-      for (const [, kind] of slots) {
-        if (kind === 'q') fixed.push(qKm);
-        if (kind === 'long') fixed.push(longKm);
-        if (kind === 'q2' && mpKm && !cutback) fixed.push(mpKm + 4);
-      }
-      const easySlots = slots.filter(([, k]) => k === 'easy' || k === 'recovery' || (k === 'q2' && (!mpKm || cutback)));
-      const remaining = volumes[i] - fixed.reduce((a, b) => a + b, 0);
-      const perEasy = easySlots.length ? clamp(remaining / easySlots.length, 4, 16) : 0;
+      const hasMp = mpKm && !cutback;
+      const fixed = qKm + longKm + (hasMp && slots.some(([, kd]) => kd === 'q2') ? mpKm + 4 : 0);
+      const easySlots = slots.filter(([, kd]) => kd === 'easy' || kd === 'recovery' || (kd === 'q2' && !hasMp));
+      // Spread what is left over the easy runs in 0,5 km steps so the week adds up to its volume.
+      const remaining = Math.max(0, vol - fixed);
+      const easyBase = floor05(remaining / Math.max(1, easySlots.length));
+      let extraHalves = Math.round((remaining - easyBase * easySlots.length) * 2);
+      const easyKm = new Map(easySlots.map(([d]) => {
+        const km = easyBase + (extraHalves-- > 0 ? 0.5 : 0);
+        return [d, clamp(km, MIN_RUN_KM, 16)];
+      }));
 
       for (let d = 0; d < 7; d++) {
         if (d === SPINNING_DOW) { days.push(spinning(false)); continue; }
         const kind = layout[d];
         if (!kind) { days.push(make(d, 'rest', 0, null, d === 0 ? 'Rust of rustig fietsen / mobiliteit' : 'Rust of kracht/core (20–30′)')); continue; }
         if (kind === 'q') {
-          const type = phase === 'base' ? (q[0] === 'Rustig + strides' ? 'easy' : 'fartlek') : q[3] === 'marathon' ? 'mp' : q[3];
-          days.push(make(d, type, qKm, q[0], q[1], q[3]));
+          days.push(make(d, qs.type, qKm, qs.title, qs.detail, qs.paceKey));
         } else if (kind === 'long') {
           let detail = 'Gelijkmatig en ontspannen; oefen je voeding (gel/drank) onderweg';
           let title = 'Lange duurloop';
@@ -271,14 +341,16 @@ export function buildPlan(rawSettings) {
             detail = `Laatste ${Math.round(longKm * 0.25)} km op marathontempo (${paces.marathon.label})`;
           } else if (cutback) {
             detail = 'Herstelweek: korter en rustig';
+          } else if (i < 4) {
+            detail = 'Rustig en ontspannen, op praattempo';
           }
           days.push(make(d, 'long', longKm, title, detail, 'long'));
-        } else if (kind === 'q2' && mpKm && !cutback) {
+        } else if (kind === 'q2' && hasMp) {
           days.push(make(d, 'mp', mpKm + 4, 'Marathontempo', `2 km inlopen, ${mpKm} km op marathontempo, 2 km uitlopen`, 'marathon'));
         } else if (kind === 'recovery') {
-          days.push(make(d, 'recovery', Math.min(perEasy, 8), null, 'Heel rustig, op gevoel', 'recovery'));
+          days.push(make(d, 'recovery', Math.min(easyKm.get(d), 8), null, 'Heel rustig, op gevoel', 'recovery'));
         } else {
-          days.push(make(d, 'easy', perEasy, null, 'Comfortabel tempo, je kunt nog praten', 'easy'));
+          days.push(make(d, 'easy', easyKm.get(d), null, 'Comfortabel tempo, je kunt nog praten', 'easy'));
         }
       }
     }
