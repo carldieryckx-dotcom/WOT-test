@@ -5,7 +5,10 @@
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 // Labels voor de oorspronkelijke drie sleutels, alleen als accounts[] geen naam geeft.
-const LEGACY_LABELS = { spaar: 'Spaarrekening', aandelen: 'Aandelen', bolero: 'Bolero' };
+const LEGACY_LABELS = {
+  spaar: 'Spaarrekening', 'belfius-spaar': 'Spaarrekening', aandelen: 'Aandelen', bolero: 'Bolero',
+  gekoppeld: 'Gekoppelde rekeningen',
+};
 
 // Kleuren per deel, in volgorde (CSS-variabelen uit style.css); daarna herhalen ze.
 export const PART_COLORS = ['var(--s-spending)', 'var(--s-3)', 'var(--s-4)', 'var(--s-5)', 'var(--s-6)', 'var(--s-7)', 'var(--s-8)'];
@@ -53,15 +56,14 @@ export function networthParts(networth, accounts) {
 }
 
 /**
- * Rekeningen voor het invoerformulier: accounts[] als die er is,
- * anders de unie van de sleutels in networth[].parts. Geeft [{ id, label, detail }].
+ * Rekeningen voor het invoerformulier: alleen accounts[] met source === "manual".
+ * Bankrekeningen (source "bank") en parts-sleutels zoals `gekoppeld` komen er nooit in.
+ * Zonder manuele rekeningen een lege lijst (de pagina verbergt dan de kaart).
+ * Geeft [{ id, label, detail }].
  */
 export function manualAccounts(data) {
   const map = accountMap(data?.accounts);
-  if (map.size) return [...map.keys()].map((id) => ({ id, label: partLabel(id, map), detail: partDetail(id, map) }));
-  const keys = new Set();
-  for (const p of Array.isArray(data?.networth) ? data.networth : []) {
-    if (isObj(p) && isObj(p.parts)) Object.keys(p.parts).forEach((k) => keys.add(k));
-  }
-  return [...keys].map((id) => ({ id, label: partLabel(id, map), detail: '' }));
+  return [...map.values()]
+    .filter((a) => a.source === 'manual')
+    .map((a) => ({ id: a.id, label: partLabel(a.id, map), detail: partDetail(a.id, map) }));
 }

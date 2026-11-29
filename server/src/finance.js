@@ -12,15 +12,15 @@ const MAX_AMOUNT = 1e12;
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const finite = (v) => v !== null && v !== '' && Number.isFinite(Number(v));
 
-/** Account ids the export knows: accounts[].id plus every key in networth[].parts. */
-export function knownAccountIds(data) {
+/**
+ * Account ids that accept a manual balance: only accounts[].id with source === "manual".
+ * Bank accounts (source "bank"), the part key `gekoppeld` and any other parts key are refused.
+ */
+export function manualAccountIds(data) {
   const ids = new Set();
-  if (!isObj(data)) return ids;
-  if (Array.isArray(data.accounts)) {
-    for (const a of data.accounts) if (isObj(a) && typeof a.id === 'string' && a.id) ids.add(a.id);
-  }
-  if (Array.isArray(data.networth)) {
-    for (const p of data.networth) if (isObj(p) && isObj(p.parts)) Object.keys(p.parts).forEach((k) => ids.add(k));
+  if (!isObj(data) || !Array.isArray(data.accounts)) return ids;
+  for (const a of data.accounts) {
+    if (isObj(a) && a.source === 'manual' && typeof a.id === 'string' && a.id) ids.add(a.id);
   }
   return ids;
 }
@@ -34,7 +34,7 @@ export function validateBalance(b, known) {
   const id = typeof b.account_id === 'string' ? b.account_id.trim() : '';
   if (!id) throw new InputError('account_id ontbreekt');
   if (id.length > MAX_ID || CONTROL.test(id)) throw new InputError('account_id is ongeldig');
-  if (known && !known.has(id)) throw new InputError('account_id is geen bekende rekening');
+  if (known && !known.has(id)) throw new InputError('account_id is geen manuele rekening');
   if (!isDate(b.date)) throw new InputError('date moet JJJJ-MM-DD zijn');
   if (typeof b.amount !== 'number' || !Number.isFinite(b.amount) || Math.abs(b.amount) > MAX_AMOUNT) {
     throw new InputError('amount moet een getal zijn (euro)');
@@ -60,7 +60,10 @@ export function validateBalances(body, known) {
  *    or when its `updated_at` is later than the file's `updated` (missing/invalid
  *    `updated` counts as older).
  *  - total' = total - old part + new part, so the rest outside `parts` stays.
- *  - A month without a networth[] item gets a new item { month, total: sum, estimated: false, parts }.
+ *  - A month without a networth[] item gets a new item with estimated: true. Its parts and total
+ *    are copied from the latest earlier month (so `gekoppeld` and the rest outside parts stay and
+ *    the chart shows no false drop); the manual balances then replace their parts as above.
+ *    Without an earlier month it starts from { total: 0, parts: {} }.
  */
 export function mergeManualBalances(data, rows) {
   if (!isObj(data) || !Array.isArray(rows) || !rows.length) return data;
@@ -80,25 +83,41 @@ export function mergeManualBalances(data, rows) {
   const byMonth = new Map();
   networth.forEach((p) => { if (isObj(p) && typeof p.month === 'string' && !byMonth.has(p.month)) byMonth.set(p.month, p); });
 
-  let added = false;
-  for (const r of latest.values()) {
+  // Latest month before `month` (export or already created), for carrying values forward.
+  const previous = (month) => {
+    let best;
+    for (const [m, p] of byMonth) if (m < month && (!best || m > best.month)) best = p;
+    return best;
+  };
+
+  const created = new Set();
+  // In month order, so a created month copies an earlier month after its own merge.
+  const ordered = [...latest.values()].sort((a, b) => a.month.localeCompare(b.month));
+  for (const r of ordered) {
     let item = byMonth.get(r.month);
     if (!item) {
-      item = { month: r.month, total: 0, estimated: false, parts: {} };
+      const prev = previous(r.month);
+      item = {
+        month: r.month,
+        total: prev && finite(prev.total) ? Number(prev.total) : 0,
+        estimated: true,
+        parts: prev && isObj(prev.parts) ? { ...prev.parts } : {},
+      };
       byMonth.set(r.month, item);
       networth.push(item);
-      added = true;
+      created.add(item);
     }
     if (!isObj(item.parts)) item.parts = {};
     const old = item.parts[r.account_id];
     const fileHas = finite(old);
-    const newer = Number.isNaN(fileTime) || Date.parse(r.updated_at) > fileTime;
+    // A carried-forward value is an estimate: the manual balance always replaces it.
+    const newer = created.has(item) || Number.isNaN(fileTime) || Date.parse(r.updated_at) > fileTime;
     if (fileHas && !newer) continue;
     if (finite(item.total)) {
       item.total = Math.round((Number(item.total) - (fileHas ? Number(old) : 0) + r.amount) * 100) / 100;
     }
     item.parts[r.account_id] = r.amount;
   }
-  if (added) networth.sort((a, b) => String(a?.month ?? '').localeCompare(String(b?.month ?? '')));
+  if (created.size) networth.sort((a, b) => String(a?.month ?? '').localeCompare(String(b?.month ?? '')));
   return { ...data, networth };
 }

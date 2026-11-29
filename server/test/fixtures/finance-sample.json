@@ -1074,34 +1074,39 @@
   ],
   "accounts": [
     {
-      "id": "spaar",
+      "id": "testbank-zicht",
+      "name": "Testbank Zicht",
+      "type": "zichtrekening",
+      "institution": "Testbank A",
+      "source": "bank"
+    },
+    {
+      "id": "testbank-krediet",
+      "name": "Testbank Creditcard",
+      "type": "kredietrekening",
+      "institution": "Testbank A",
+      "source": "bank"
+    },
+    {
+      "id": "belfius-spaar",
       "name": "Spaarrekening",
       "type": "spaarrekening",
-      "institution": "Testbank A"
+      "institution": "Testbank A",
+      "source": "manual"
     },
     {
       "id": "aandelen",
       "name": "Aandelen",
       "type": "beleggingen",
-      "institution": "Testbank A"
+      "institution": "Testbank A",
+      "source": "manual"
     },
     {
       "id": "bolero",
       "name": "Beleggingsrekening",
       "type": "beleggingen",
-      "institution": "Testbroker B"
-    },
-    {
-      "id": "pensioen",
-      "name": "Pensioensparen",
-      "type": "pensioen",
-      "institution": "Testverzekeraar C"
-    },
-    {
-      "id": "groep",
-      "name": "Groepsverzekering",
-      "type": "pensioen",
-      "institution": "Testverzekeraar C"
+      "institution": "Testbroker B",
+      "source": "manual"
     }
   ],
   "networth": [
@@ -1110,9 +1115,10 @@
       "total": 18555.28,
       "estimated": true,
       "parts": {
-        "spaar": 8000,
+        "belfius-spaar": 8000,
         "aandelen": 5097.86,
-        "bolero": 2500
+        "bolero": 2500,
+        "gekoppeld": 2957.42
       }
     },
     {
@@ -1120,9 +1126,10 @@
       "total": 19065.08,
       "estimated": true,
       "parts": {
-        "spaar": 8300,
+        "belfius-spaar": 8300,
         "aandelen": 5178.66,
-        "bolero": 2560
+        "bolero": 2560,
+        "gekoppeld": 3026.42
       }
     },
     {
@@ -1130,9 +1137,10 @@
       "total": 19582.02,
       "estimated": false,
       "parts": {
-        "spaar": 8600,
+        "belfius-spaar": 8600,
         "aandelen": 5321.7,
-        "bolero": 2620
+        "bolero": 2620,
+        "gekoppeld": 3040.32
       }
     },
     {
@@ -1140,10 +1148,10 @@
       "total": 21210.81,
       "estimated": false,
       "parts": {
-        "spaar": 8900,
+        "belfius-spaar": 8900,
         "aandelen": 5424.38,
         "bolero": 2680,
-        "pensioen": 1100
+        "gekoppeld": 4206.43
       }
     },
     {
@@ -1151,10 +1159,10 @@
       "total": 21816.61,
       "estimated": false,
       "parts": {
-        "spaar": 9200,
+        "belfius-spaar": 9200,
         "aandelen": 5501.73,
         "bolero": 2740,
-        "pensioen": 1200
+        "gekoppeld": 4374.88
       }
     },
     {
@@ -1162,10 +1170,10 @@
       "total": 22535.33,
       "estimated": false,
       "parts": {
-        "spaar": 9500,
+        "belfius-spaar": 9500,
         "aandelen": 5681.87,
         "bolero": 2800,
-        "pensioen": 1300
+        "gekoppeld": 4553.46
       }
     }
   ]

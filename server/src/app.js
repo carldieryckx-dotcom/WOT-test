@@ -18,7 +18,7 @@ import { readFile } from 'node:fs/promises';
 import { verifyAccess, AuthError } from '../../lib/access.js';
 import { validateRun, validateSettings, isDate, InputError } from './validate.js';
 import { parseGpx } from './gpx.js';
-import { knownAccountIds, mergeManualBalances, validateBalances } from './finance.js';
+import { manualAccountIds, mergeManualBalances, validateBalances } from './finance.js';
 
 export const DEFAULT_FINANCE_FILE = '/var/lib/finance/site-finance.json';
 export const MAX_GPX_BYTES = 10 * 1024 * 1024;
@@ -146,7 +146,7 @@ export function createApp({ store, env = process.env }) {
     const body = await readJson(c);
     const { res, data } = await readFinance(c);
     if (res) return res;
-    const list = validateBalances(body, knownAccountIds(data));
+    const list = validateBalances(body, manualAccountIds(data));
     const saved = store.putBalances(list);
     return c.json({ saved });
   });
