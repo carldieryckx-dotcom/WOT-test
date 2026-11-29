@@ -129,12 +129,21 @@ test('POST: 400 for missing or invalid fields, without echoing or logging amount
   assert.doesNotMatch(logs.join('\n'), /98765|Testbank|Testverzekeraar/);
 });
 
-test('POST: a parts key works as account_id when accounts[] is missing', async () => {
+test('POST: only manual accounts; bank accounts and `gekoppeld` give 400', async () => {
+  for (const id of ['zicht', 'kredietkaart', 'gekoppeld']) {
+    assert.equal((await post({ account_id: id, date: '2026-11-15', amount: 3000 })).status, 400, id);
+  }
+  assert.equal((await post({ account_id: 'belfius-spaar', date: '2026-11-15', amount: 3000 })).status, 200);
+  assert.equal(srv.store.listBalances().length, 1);
+});
+
+test('POST: a parts key works as account_id when accounts[] is missing (not `gekoppeld`)', async () => {
   const { accounts, ...noAccounts } = fixture;
   assert.ok(accounts);
   await writeFile(file, JSON.stringify(noAccounts));
   assert.equal((await post({ account_id: 'bolero', date: '2026-11-15', amount: 3000 })).status, 200);
   assert.equal((await post({ account_id: 'groep', date: '2026-11-15', amount: 3000 })).status, 400);
+  assert.equal((await post({ account_id: 'gekoppeld', date: '2026-11-15', amount: 3000 })).status, 400);
 });
 
 test('POST: missing file gives 404 and stores nothing', async () => {
@@ -156,26 +165,26 @@ test('GET without SQLite rows: file unchanged, byte for byte', async () => {
 test('GET: newer SQLite value replaces a part; total keeps the rest outside parts', async () => {
   await setUpdated(OLD);
   const before = month(fixture, '2026-11');
-  assert.equal((await post({ account_id: 'spaar', date: '2026-11-20', amount: 9999.99 })).status, 200);
+  assert.equal((await post({ account_id: 'belfius-spaar', date: '2026-11-20', amount: 9999.99 })).status, 200);
   const r = await getFinance();
   assert.equal(r.headers.get('cache-control'), 'private, no-store');
   assert.equal(r.headers.get('x-robots-tag'), 'noindex');
   const data = JSON.parse(r.text);
   const nov = month(data, '2026-11');
-  assert.equal(nov.parts.spaar, 9999.99);
+  assert.equal(nov.parts['belfius-spaar'], 9999.99);
   assert.equal(nov.parts.aandelen, before.parts.aandelen);
-  assert.equal(nov.total, Math.round((before.total - before.parts.spaar + 9999.99) * 100) / 100);
+  assert.equal(nov.total, Math.round((before.total - before.parts['belfius-spaar'] + 9999.99) * 100) / 100);
   assert.equal(restOutsideParts(nov), restOutsideParts(before));
   // Other months and the rest of the file are untouched; accounts[] passes through.
   assert.deepEqual(month(data, '2026-10'), month(fixture, '2026-10'));
   assert.deepEqual(data.accounts, fixture.accounts);
   assert.deepEqual(data.months, fixture.months);
   // The file on disk is not changed.
-  assert.equal(JSON.parse(await readFile(file, 'utf8')).networth[5].parts.spaar, before.parts.spaar);
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).networth[5].parts['belfius-spaar'], before.parts['belfius-spaar']);
 });
 
 test('GET: older SQLite value does not beat a newer file', async () => {
-  assert.equal((await post({ account_id: 'spaar', date: '2026-11-20', amount: 1 })).status, 200);
+  assert.equal((await post({ account_id: 'belfius-spaar', date: '2026-11-20', amount: 1 })).status, 200);
   await setUpdated(FUTURE);
   const nov = month(JSON.parse((await getFinance()).text), '2026-11');
   assert.deepEqual(nov, month(fixture, '2026-11'));
@@ -226,7 +235,9 @@ test('mergeManualBalances: rule set without the server', () => {
 
 test('validateBalances / knownAccountIds', () => {
   const known = knownAccountIds(fixture);
-  for (const id of ['spaar', 'aandelen', 'bolero', 'pensioen', 'groep']) assert.ok(known.has(id), id);
+  assert.deepEqual([...known], ['belfius-spaar', 'aandelen', 'bolero', 'pensioen', 'groep']);
+  // accounts[] without `source` (older export): every item counts, `gekoppeld` never.
+  assert.deepEqual([...knownAccountIds({ accounts: [{ id: 'a' }, { id: 'gekoppeld' }] })], ['a']);
   assert.deepEqual(validateBalances({ account_id: ' groep ', date: '2026-11-15', amount: 12.345 }, known), [{ account_id: 'groep', date: '2026-11-15', amount: 12.35 }]);
   assert.throws(() => validateBalances({ account_id: 'groep', date: '2026-11-15', amount: Infinity }, known), /amount/);
   assert.equal(knownAccountIds(null).size, 0);
@@ -243,9 +254,9 @@ test('networth helpers: arbitrary part keys, labels from accounts[]', () => {
   assert.deepEqual(parts.map((p) => p.label), ['Nieuwe rekening', 'Rekening X', 'zz_9']);
   assert.equal(parts[0].detail, 'spaar · Testbank Z');
   assert.equal(new Set(parts.map((p) => p.color)).size, 3);
-  // Without accounts[]: the key is the label (old keys keep their readable label).
+  // Without accounts[]: the key is the label.
   assert.deepEqual(networthParts(nw).map((p) => p.label), ['Rekening X', 'zz_9', 'nieuw']);
-  assert.equal(partLabel('spaar'), 'Spaarrekening');
+  assert.equal(partLabel('gekoppeld'), 'gekoppeld');
   // Missing parts or networth: nothing breaks.
   assert.deepEqual(networthParts([{ month: '2026-11', total: 1 }], undefined), []);
   assert.deepEqual(networthParts(undefined, undefined), []);
@@ -253,5 +264,18 @@ test('networth helpers: arbitrary part keys, labels from accounts[]', () => {
   assert.deepEqual(manualAccounts({ accounts, networth: nw }).map((a) => a.id), ['nieuw', 'zonder-data']);
   assert.deepEqual(manualAccounts({ networth: nw }).map((a) => a.id), ['Rekening X', 'zz_9', 'nieuw', 'leeg']);
   assert.deepEqual(manualAccounts({}), []);
+  assert.deepEqual(manualAccounts({ networth: [{ month: '2026-11', total: 3, parts: { a: 1, gekoppeld: 2 } }] }).map((a) => a.id), ['a']);
+});
+
+test('networth helpers on the current export schema (source, belfius-spaar, gekoppeld)', () => {
+  // Every part is drawn: belfius-spaar with its name from accounts[], gekoppeld with its key as label.
+  const parts = networthParts(fixture.networth, fixture.accounts);
+  assert.deepEqual(parts.map((p) => p.key), ['belfius-spaar', 'aandelen', 'bolero', 'pensioen', 'gekoppeld']);
+  assert.deepEqual(parts.map((p) => p.label), ['Spaarrekening', 'Aandelen', 'Beleggingsrekening', 'Pensioensparen', 'gekoppeld']);
+  assert.equal(parts.at(-1).detail, '');
+  // In this export the parts add up to total.
+  for (const p of fixture.networth) assert.equal(restOutsideParts(p), 0, p.month);
+  // Form: only source "manual"; no bank accounts and no gekoppeld.
+  assert.deepEqual(manualAccounts(fixture).map((a) => a.id), ['belfius-spaar', 'aandelen', 'bolero', 'pensioen', 'groep']);
   assert.deepEqual(manualAccounts(fixture).map((a) => a.label), ['Spaarrekening', 'Aandelen', 'Beleggingsrekening', 'Pensioensparen', 'Groepsverzekering']);
 });

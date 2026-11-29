@@ -12,16 +12,26 @@ const MAX_AMOUNT = 1e12;
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const finite = (v) => v !== null && v !== '' && Number.isFinite(Number(v));
 
-/** Account ids the export knows: accounts[].id plus every key in networth[].parts. */
+// Part keys that are not an account (`gekoppeld` = the linked bank accounts together).
+export const NOT_ACCOUNTS = new Set(['gekoppeld']);
+
+/**
+ * Account ids that accept a manual balance (same rule as manualAccounts() in finance/networth.js):
+ *  - accounts[] present: the items with source "manual" (all items if none has a `source`);
+ *  - no accounts[]: every key in networth[].parts.
+ * Keys in NOT_ACCOUNTS are never accepted.
+ */
 export function knownAccountIds(data) {
   const ids = new Set();
   if (!isObj(data)) return ids;
-  if (Array.isArray(data.accounts)) {
-    for (const a of data.accounts) if (isObj(a) && typeof a.id === 'string' && a.id) ids.add(a.id);
-  }
-  if (Array.isArray(data.networth)) {
+  const accounts = Array.isArray(data.accounts) ? data.accounts.filter((a) => isObj(a) && typeof a.id === 'string' && a.id) : [];
+  if (accounts.length) {
+    const withSource = accounts.some((a) => 'source' in a);
+    for (const a of accounts) if (!withSource || a.source === 'manual') ids.add(a.id);
+  } else if (Array.isArray(data.networth)) {
     for (const p of data.networth) if (isObj(p) && isObj(p.parts)) Object.keys(p.parts).forEach((k) => ids.add(k));
   }
+  NOT_ACCOUNTS.forEach((k) => ids.delete(k));
   return ids;
 }
 
@@ -34,7 +44,7 @@ export function validateBalance(b, known) {
   const id = typeof b.account_id === 'string' ? b.account_id.trim() : '';
   if (!id) throw new InputError('account_id ontbreekt');
   if (id.length > MAX_ID || CONTROL.test(id)) throw new InputError('account_id is ongeldig');
-  if (known && !known.has(id)) throw new InputError('account_id is geen bekende rekening');
+  if (known && !known.has(id)) throw new InputError('account_id is geen manuele rekening');
   if (!isDate(b.date)) throw new InputError('date moet JJJJ-MM-DD zijn');
   if (typeof b.amount !== 'number' || !Number.isFinite(b.amount) || Math.abs(b.amount) > MAX_AMOUNT) {
     throw new InputError('amount moet een getal zijn (euro)');

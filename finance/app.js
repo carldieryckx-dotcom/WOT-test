@@ -2,7 +2,7 @@
 // (GET) en /api/finance/balances (POST, manuele saldi).
 // Schema: zie FINANCE.md. Alle tekst uit de data gaat via esc() de DOM in.
 
-import { networthParts, manualAccounts } from './networth.js?v=1';
+import { networthParts, manualAccounts } from './networth.js?v=2';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

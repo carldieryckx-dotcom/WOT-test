@@ -40,7 +40,7 @@ Manueel saldo voor een rekening op een datum (rekeningen zonder bankkoppeling). 
   ```
   { account_id: string, date: 'YYYY-MM-DD', amount: number }
   ```
-  - `account_id`: niet leeg, max. 100 tekens, en een bekende rekening: een `accounts[].id` of een sleutel in `networth[].parts` van het huidige bestand.
+  - `account_id`: niet leeg, max. 100 tekens, en een **manuele** rekening uit het huidige bestand: een `accounts[].id` met `source: "manual"` (heeft geen enkel item een `source`, dan telt elk `accounts[].id`). Zonder `accounts[]`: een sleutel in `networth[].parts`. Bankrekeningen (`source: "bank"`) en `gekoppeld` geven `400`.
   - `date`: geldige kalenderdatum `YYYY-MM-DD`.
   - `amount`: eindig getal in euro (JSON-getal, geen tekst), afgerond op centen. Negatief mag (schuld).
 - Upsert op `(account_id, date)`: een tweede saldo voor dezelfde rekening en datum vervangt het eerste. Een array wordt in één transactie opgeslagen: is één item ongeldig, dan wordt niets opgeslagen.
@@ -49,7 +49,7 @@ Manueel saldo voor een rekening op een datum (rekeningen zonder bankkoppeling). 
 | Status | Wanneer |
 |---|---|
 | `200` | opgeslagen |
-| `400` | ongeldige JSON, ontbrekend of ongeldig veld, onbekende rekening (de melding noemt alleen het veld, nooit de waarde) |
+| `400` | ongeldige JSON, ontbrekend of ongeldig veld, geen manuele rekening (de melding noemt alleen het veld, nooit de waarde) |
 | `401` / `403` | niet aangemeld / ander account / DRX-token / andere site |
 | `404` / `502` / `500` | `FINANCE_FILE` ontbreekt / is geen geldige JSON / is niet leesbaar (nodig om de rekening te controleren) |
 
@@ -59,7 +59,7 @@ Bedragen, rekeningnummers en de inhoud van `FINANCE_FILE` worden nooit gelogd.
 
 ```
 manual_balances (
-  account_id TEXT NOT NULL,   -- accounts[].id of een parts-sleutel
+  account_id TEXT NOT NULL,   -- accounts[].id (source manual) of een parts-sleutel
   date       TEXT NOT NULL,   -- YYYY-MM-DD
   amount     REAL NOT NULL,   -- euro
   updated_at TEXT NOT NULL,   -- ISO-tijdstip (UTC) van het laatste schrijven
@@ -97,7 +97,7 @@ Alle velden behalve `updated`, `period` en `months` mogen ontbreken of leeg zijn
   transactions: [ { date, month, account, amount, type: 'income'|'spending'|'excluded', category, counterparty } ],
   payments: [ { title, payee, amount, due, status } ],
   subscriptions: [ { name, category, amount, interval, lastSeen } ],
-  accounts: [ { id, name, type, institution } ],
+  accounts: [ { id, name, type, institution, source: 'bank'|'manual' } ],
   networth: [ { month, total, estimated, parts: { <account-id>: bedrag, … } } ]
 }
 ```
@@ -106,10 +106,27 @@ Alle velden behalve `updated`, `period` en `months` mogen ontbreken of leeg zijn
 - `transactions[].amount` volgt het teken van de bank: uitgaven negatief, inkomsten positief.
 - `type: 'excluded'` (interne overschrijvingen, spaarbewegingen) telt niet mee in totalen en grafieken; de lijst toont ze enkel met de schakelaar *Uitgesloten tonen*.
 - `networth[].parts`: willekeurig veel delen met willekeurige sleutels; de pagina tekent en tabuleert ze allemaal. Ontbreekt `parts`, dan toont de pagina alleen het totaal.
-- `accounts[]` (optioneel): catalogus van rekeningen. `id` komt overeen met een sleutel in `parts`; `name` is het label, `type` en `institution` verschijnen als extra uitleg (tooltip, formulier). Zonder `accounts[]`-item is de sleutel zelf het label (de oude sleutels `spaar`, `aandelen`, `bolero` houden hun leesbare label). Het invoerformulier toont de rekeningen uit `accounts[]`, of zonder `accounts[]` de unie van alle `parts`-sleutels.
-- `networth.total` kan ook rekeningen bevatten die niet in `parts` staan (bv. zichtrekeningen); `parts` telt dus niet noodzakelijk op tot het totaal. De pagina toont het totaal en de delen apart. `estimated: true` = teruggerekend (open bolletje + stippellijn).
+- `accounts[]` (optioneel): catalogus van rekeningen. `id` komt overeen met een sleutel in `parts`; `name` is het label, `type` en `institution` verschijnen als extra uitleg (tooltip, formulier). Zonder `accounts[]`-item is de sleutel zelf het label.
+  - `source`: `bank` (gekoppelde bankrekening, saldo komt uit de bankkoppeling) of `manual` (saldo wordt manueel ingevoerd).
+  - Het invoerformulier toont alleen rekeningen met `source: "manual"`. Heeft geen enkel item een `source` (oudere export), dan alle items. Zonder `accounts[]`: de unie van alle `parts`-sleutels. `gekoppeld` is nooit kiesbaar.
+- Huidige `parts`-sleutels in de export: `belfius-spaar`, `aandelen`, `bolero` (manuele rekeningen) en `gekoppeld`. De oude sleutel `spaar` bestaat niet meer (vervangen door `belfius-spaar`).
+  - `gekoppeld` is **geen rekening**: het staat niet in `accounts[]` en hoort niet in het formulier of in `POST /api/finance/balances`. Het is het verzamelde saldo van de gekoppelde bankrekeningen. De pagina tekent het als deel, met de sleutel als label.
+- In de huidige export tellen de `parts` (inclusief `gekoppeld`) op tot `total`. Het schema eist dat niet: `total` mag ook iets bevatten dat niet in `parts` staat, en de merge-regel voor `total` houdt die rest aan (nu 0 zolang niemand een deel overschrijft). De pagina toont het totaal en de delen apart. `estimated: true` = teruggerekend (open bolletje + stippellijn).
 - `payments.status`: `open`, `betaald` of `onbekend`. Open betalingen met een vervaldag vóór vandaag (Brussel) worden als achterstallig gemarkeerd.
 - `subscriptions.interval`: `wekelijks`, `tweewekelijks`, `maandelijks`, `tweemaandelijks`, `driemaandelijks` (of `kwartaal`/`trimestrieel`), `halfjaarlijks`, `jaarlijks`. Andere waarden tellen niet mee in het maandtotaal.
+
+### Later: `manual-accounts.json` (buiten deze repo)
+
+Ter documentatie van de velden: het formaat waarmee manuele saldi later naar de box gesynchroniseerd kunnen worden. Deze repo leest of schrijft dit bestand niet.
+
+```
+{
+  accounts: [ { id, name, type, institution, source } ],
+  balances: [ { accountId, date: 'YYYY-MM-DD', amount, reportedAt: ISO-timestamp, estimated: boolean } ]
+}
+```
+
+`accountId` komt overeen met `accounts[].id` van een manuele rekening (en met `manual_balances.account_id`).
 
 ## Server (DRX)
 
