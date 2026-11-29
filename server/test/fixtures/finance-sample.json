@@ -1072,6 +1072,38 @@
       "lastSeen": "2026-09-20"
     }
   ],
+  "accounts": [
+    {
+      "id": "spaar",
+      "name": "Spaarrekening",
+      "type": "spaarrekening",
+      "institution": "Testbank A"
+    },
+    {
+      "id": "aandelen",
+      "name": "Aandelen",
+      "type": "beleggingen",
+      "institution": "Testbank A"
+    },
+    {
+      "id": "bolero",
+      "name": "Beleggingsrekening",
+      "type": "beleggingen",
+      "institution": "Testbroker B"
+    },
+    {
+      "id": "pensioen",
+      "name": "Pensioensparen",
+      "type": "pensioen",
+      "institution": "Testverzekeraar C"
+    },
+    {
+      "id": "groep",
+      "name": "Groepsverzekering",
+      "type": "pensioen",
+      "institution": "Testverzekeraar C"
+    }
+  ],
   "networth": [
     {
       "month": "2026-06",
@@ -1105,32 +1137,35 @@
     },
     {
       "month": "2026-09",
-      "total": 20110.81,
+      "total": 21210.81,
       "estimated": false,
       "parts": {
         "spaar": 8900,
         "aandelen": 5424.38,
-        "bolero": 2680
+        "bolero": 2680,
+        "pensioen": 1100
       }
     },
     {
       "month": "2026-10",
-      "total": 20616.61,
+      "total": 21816.61,
       "estimated": false,
       "parts": {
         "spaar": 9200,
         "aandelen": 5501.73,
-        "bolero": 2740
+        "bolero": 2740,
+        "pensioen": 1200
       }
     },
     {
       "month": "2026-11",
-      "total": 21235.33,
+      "total": 22535.33,
       "estimated": false,
       "parts": {
         "spaar": 9500,
         "aandelen": 5681.87,
-        "bolero": 2800
+        "bolero": 2800,
+        "pensioen": 1300
       }
     }
   ]

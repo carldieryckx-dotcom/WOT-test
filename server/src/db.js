@@ -3,6 +3,8 @@
 // File: $DATA_DIR/data.sqlite (production: /var/lib/marathon/data.sqlite)
 //   kv    – small key/value store; currently only the key `settings`
 //   runs  – one row per run; UNIQUE(date, km_x100) skips duplicates on date + distance
+//   manual_balances – manual account balances for /finance (FINANCE.md); one row per
+//                     (account_id, date), POST /api/finance/balances upserts
 
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
@@ -27,6 +29,13 @@ CREATE TABLE IF NOT EXISTS runs (
   UNIQUE (date, km_x100)
 );
 CREATE INDEX IF NOT EXISTS runs_date ON runs (date);
+CREATE TABLE IF NOT EXISTS manual_balances (
+  account_id TEXT NOT NULL,                -- accounts[].id or a networth[].parts key
+  date       TEXT NOT NULL,                -- YYYY-MM-DD
+  amount     REAL NOT NULL,                -- euro
+  updated_at TEXT NOT NULL,                -- ISO timestamp (UTC) of the last write
+  PRIMARY KEY (account_id, date)
+);
 `;
 
 export function openDb(dataDir) {
@@ -65,6 +74,10 @@ function createStore(db) {
     byKey: db.prepare('SELECT * FROM runs WHERE date = ? AND km_x100 = ?'),
     list: db.prepare('SELECT * FROM runs WHERE date >= ? ORDER BY date DESC, id DESC'),
     del: db.prepare('DELETE FROM runs WHERE id = ?'),
+    balPut: db.prepare(
+      'INSERT INTO manual_balances (account_id, date, amount, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (account_id, date) DO UPDATE SET amount = excluded.amount, updated_at = excluded.updated_at',
+    ),
+    balList: db.prepare('SELECT account_id, date, amount, updated_at FROM manual_balances ORDER BY date, account_id'),
   };
 
   /** Inserts one validated run. Returns { run, created }. A duplicate (date + distance) is skipped. */
@@ -101,6 +114,22 @@ function createStore(db) {
         db.exec('ROLLBACK');
         throw e;
       }
+    },
+    /** Upserts validated balances in one transaction; updated_at = now (ISO, UTC). */
+    putBalances(list, now = new Date()) {
+      const at = now.toISOString();
+      db.exec('BEGIN');
+      try {
+        for (const b of list) q.balPut.run(b.account_id, b.date, b.amount, at);
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+      return list.map((b) => ({ account_id: b.account_id, date: b.date, updated_at: at }));
+    },
+    listBalances() {
+      return q.balList.all().map((r) => ({ account_id: r.account_id, date: r.date, amount: Number(r.amount), updated_at: r.updated_at }));
     },
     listRuns(after = '0000-00-00') {
       return q.list.all(after).map(toRun);

@@ -1,0 +1,257 @@
+// Manual balances: POST /api/finance/balances, the merge in GET /api/finance and the
+// networth helpers of the page. Only fictitious data (fixtures/finance-sample.json, VERZONNEN TESTDATA).
+import { test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, writeFile, rm, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startServer, TOKEN } from './helpers.js';
+import { mergeManualBalances, validateBalances, knownAccountIds } from '../src/finance.js';
+import { networthParts, manualAccounts, partLabel } from '../../finance/networth.js';
+
+const FIXTURE = fileURLToPath(new URL('./fixtures/finance-sample.json', import.meta.url));
+const DOMAIN = 'team.cloudflareaccess.com';
+const AUD = 'aud-tag-123';
+const OLD = '2000-01-01T00:00:00Z'; // file older than any SQLite row
+const FUTURE = '2999-01-01T00:00:00Z'; // file newer than any SQLite row
+let srv, keys, realFetch, dir, file, logs, realError, fixture;
+
+const b64 = (v) => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
+async function jwt(payload) {
+  const head = b64({ alg: 'RS256', kid: 'k1', typ: 'JWT' });
+  const body = b64(payload);
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', keys.privateKey, new TextEncoder().encode(`${head}.${body}`));
+  return `${head}.${body}.${Buffer.from(sig).toString('base64url')}`;
+}
+const claims = (extra = {}) => ({ iss: `https://${DOMAIN}`, aud: [AUD], email: 'jij@voorbeeld.be', exp: Math.floor(Date.now() / 1000) + 600, ...extra });
+const viaCaddy = { 'x-forwarded-for': '203.0.113.9' };
+const login = async () => ({ ...viaCaddy, 'cf-access-jwt-assertion': await jwt(claims()) });
+
+before(async () => {
+  keys = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+  const jwk = { ...(await crypto.subtle.exportKey('jwk', keys.publicKey)), kid: 'k1' };
+  realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) =>
+    String(url) === `https://${DOMAIN}/cdn-cgi/access/certs` ? new Response(JSON.stringify({ keys: [jwk] })) : realFetch(url, opts);
+  fixture = JSON.parse(await readFile(FIXTURE, 'utf8'));
+  dir = await mkdtemp(path.join(tmpdir(), 'finance-bal-test-'));
+  file = path.join(dir, 'site-finance.json');
+  srv = await startServer({ DEV_BYPASS_AUTH: '', ACCESS_TEAM_DOMAIN: DOMAIN, ACCESS_AUD: AUD, FINANCE_FILE: file });
+  realError = console.error;
+  logs = [];
+  console.error = (...a) => logs.push(a.map(String).join(' '));
+});
+after(async () => {
+  console.error = realError;
+  await srv.close();
+  globalThis.fetch = realFetch;
+  await rm(dir, { recursive: true, force: true });
+});
+beforeEach(async () => {
+  srv.store.db.exec('DELETE FROM manual_balances');
+  await writeFile(file, JSON.stringify(fixture));
+});
+
+const setUpdated = (updated) => writeFile(file, JSON.stringify({ ...fixture, updated }));
+async function post(body, headers) {
+  const res = await fetch(`${srv.base}/api/finance/balances`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(headers ?? (await login())) },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+  return { status: res.status, headers: res.headers, text: await res.text() };
+}
+async function getFinance() {
+  const res = await fetch(`${srv.base}/api/finance`, { headers: await login() });
+  return { status: res.status, headers: res.headers, text: await res.text() };
+}
+const month = (data, m) => data.networth.find((p) => p.month === m);
+const restOutsideParts = (p) => Math.round((p.total - Object.values(p.parts).reduce((s, v) => s + v, 0)) * 100) / 100;
+
+/* ---------------- POST: auth, headers, validation, upsert ---------------- */
+
+test('POST: 401 without login, 403 with the DRX token (also from localhost)', async () => {
+  assert.equal((await post({ account_id: 'groep', date: '2026-11-15', amount: 1 }, viaCaddy)).status, 401);
+  const drx = await post({ account_id: 'groep', date: '2026-11-15', amount: 1 }, { authorization: `Bearer ${TOKEN}` });
+  assert.equal(drx.status, 403);
+  assert.equal(srv.store.listBalances().length, 0);
+});
+
+test('POST: upsert on (account_id, date) with private headers', async () => {
+  const first = await post({ account_id: 'groep', date: '2026-11-15', amount: 4321.5 });
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('cache-control'), 'private, no-store');
+  assert.equal(first.headers.get('x-robots-tag'), 'noindex');
+  const saved = JSON.parse(first.text).saved;
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].account_id, 'groep');
+  assert.match(saved[0].updated_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.doesNotMatch(first.text, /4321/, 'amount is not echoed');
+
+  assert.equal((await post({ account_id: 'groep', date: '2026-11-15', amount: 5000 })).status, 200);
+  const rows = srv.store.listBalances();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].amount, 5000);
+  assert.ok(rows[0].updated_at >= saved[0].updated_at);
+
+  // An array is accepted too.
+  const arr = await post([{ account_id: 'groep', date: '2026-10-31', amount: 4900 }, { account_id: 'pensioen', date: '2026-10-31', amount: 1250 }]);
+  assert.equal(arr.status, 200);
+  assert.equal(srv.store.listBalances().length, 3);
+});
+
+test('POST: 400 for missing or invalid fields, without echoing or logging amounts', async () => {
+  logs.length = 0;
+  const bad = [
+    {},
+    { date: '2026-11-15', amount: 98765.43 },
+    { account_id: '  ', date: '2026-11-15', amount: 98765.43 },
+    { account_id: 'onbekend', date: '2026-11-15', amount: 98765.43 },
+    { account_id: 'groep', amount: 98765.43 },
+    { account_id: 'groep', date: '2026-02-30', amount: 98765.43 },
+    { account_id: 'groep', date: '15/11/2026', amount: 98765.43 },
+    { account_id: 'groep', date: '2026-11-15' },
+    { account_id: 'groep', date: '2026-11-15', amount: '98765.43' },
+    { account_id: 'groep', date: '2026-11-15', amount: null },
+    [],
+    [{ account_id: 'groep', date: '2026-11-15', amount: 1 }, { account_id: 'groep', date: 'x', amount: 98765.43 }],
+  ];
+  for (const body of bad) {
+    const r = await post(body);
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.equal(r.headers.get('cache-control'), 'private, no-store');
+    assert.doesNotMatch(r.text, /98765/);
+  }
+  const notJson = await post('{"account_id":"groep","amount":98765.43');
+  assert.equal(notJson.status, 400);
+  assert.equal(srv.store.listBalances().length, 0, 'nothing stored, also not from a half-valid array');
+  assert.doesNotMatch(logs.join('\n'), /98765|Testbank|Testverzekeraar/);
+});
+
+test('POST: a parts key works as account_id when accounts[] is missing', async () => {
+  const { accounts, ...noAccounts } = fixture;
+  assert.ok(accounts);
+  await writeFile(file, JSON.stringify(noAccounts));
+  assert.equal((await post({ account_id: 'bolero', date: '2026-11-15', amount: 3000 })).status, 200);
+  assert.equal((await post({ account_id: 'groep', date: '2026-11-15', amount: 3000 })).status, 400);
+});
+
+test('POST: missing file gives 404 and stores nothing', async () => {
+  await rm(file);
+  assert.equal((await post({ account_id: 'groep', date: '2026-11-15', amount: 1 })).status, 404);
+  assert.equal(srv.store.listBalances().length, 0);
+});
+
+/* ---------------- GET: merge ---------------- */
+
+test('GET without SQLite rows: file unchanged, byte for byte', async () => {
+  const text = await readFile(file, 'utf8');
+  const r = await getFinance();
+  assert.equal(r.status, 200);
+  assert.equal(r.text, text);
+  assert.equal(r.headers.get('cache-control'), 'private, no-store');
+});
+
+test('GET: newer SQLite value replaces a part; total keeps the rest outside parts', async () => {
+  await setUpdated(OLD);
+  const before = month(fixture, '2026-11');
+  assert.equal((await post({ account_id: 'spaar', date: '2026-11-20', amount: 9999.99 })).status, 200);
+  const r = await getFinance();
+  assert.equal(r.headers.get('cache-control'), 'private, no-store');
+  assert.equal(r.headers.get('x-robots-tag'), 'noindex');
+  const data = JSON.parse(r.text);
+  const nov = month(data, '2026-11');
+  assert.equal(nov.parts.spaar, 9999.99);
+  assert.equal(nov.parts.aandelen, before.parts.aandelen);
+  assert.equal(nov.total, Math.round((before.total - before.parts.spaar + 9999.99) * 100) / 100);
+  assert.equal(restOutsideParts(nov), restOutsideParts(before));
+  // Other months and the rest of the file are untouched; accounts[] passes through.
+  assert.deepEqual(month(data, '2026-10'), month(fixture, '2026-10'));
+  assert.deepEqual(data.accounts, fixture.accounts);
+  assert.deepEqual(data.months, fixture.months);
+  // The file on disk is not changed.
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).networth[5].parts.spaar, before.parts.spaar);
+});
+
+test('GET: older SQLite value does not beat a newer file', async () => {
+  assert.equal((await post({ account_id: 'spaar', date: '2026-11-20', amount: 1 })).status, 200);
+  await setUpdated(FUTURE);
+  const nov = month(JSON.parse((await getFinance()).text), '2026-11');
+  assert.deepEqual(nov, month(fixture, '2026-11'));
+});
+
+test('GET: a new key is added to parts (also when the file is newer: no value to beat)', async () => {
+  await setUpdated(FUTURE);
+  assert.equal((await post({ account_id: 'groep', date: '2026-11-03', amount: 2500 })).status, 200);
+  const before = month(fixture, '2026-11');
+  const nov = month(JSON.parse((await getFinance()).text), '2026-11');
+  assert.equal(nov.parts.groep, 2500);
+  assert.equal(nov.total, Math.round((before.total + 2500) * 100) / 100);
+  assert.equal(restOutsideParts(nov), restOutsideParts(before));
+});
+
+test('GET: a month without a networth item gets one with estimated: false', async () => {
+  await setUpdated(OLD);
+  assert.equal((await post([{ account_id: 'groep', date: '2026-12-02', amount: 2600 }, { account_id: 'pensioen', date: '2026-12-02', amount: 1400 }])).status, 200);
+  const data = JSON.parse((await getFinance()).text);
+  assert.deepEqual(data.networth.at(-1), { month: '2026-12', total: 4000, estimated: false, parts: { groep: 2600, pensioen: 1400 } });
+  assert.deepEqual(data.networth.map((p) => p.month), [...fixture.networth.map((p) => p.month), '2026-12']);
+});
+
+test('GET: within a month the latest date counts', async () => {
+  await setUpdated(OLD);
+  await post({ account_id: 'groep', date: '2026-11-25', amount: 300 });
+  await post({ account_id: 'groep', date: '2026-11-05', amount: 100 }); // written later, but earlier date
+  assert.equal(month(JSON.parse((await getFinance()).text), '2026-11').parts.groep, 300);
+});
+
+/* ---------------- Pure helpers ---------------- */
+
+test('mergeManualBalances: rule set without the server', () => {
+  const data = { updated: '2026-11-21T05:30:00Z', networth: [{ month: '2026-11', total: 1000, estimated: false, parts: { a: 100, b: 200 } }] };
+  const rows = [
+    { account_id: 'a', date: '2026-11-30', amount: 150, updated_at: '2026-11-22T00:00:00.000Z' }, // newer → wins
+    { account_id: 'b', date: '2026-11-30', amount: 999, updated_at: '2026-11-20T00:00:00.000Z' }, // older → loses
+  ];
+  const out = mergeManualBalances(data, rows);
+  assert.deepEqual(out.networth[0], { month: '2026-11', total: 1050, estimated: false, parts: { a: 150, b: 200 } });
+  assert.equal(data.networth[0].parts.a, 100, 'input not mutated');
+  assert.equal(mergeManualBalances(data, []), data);
+  // No `updated` in the file: the SQLite row counts as newer.
+  assert.equal(mergeManualBalances({ networth: data.networth }, [rows[1]]).networth[0].parts.b, 999);
+  // No networth[] at all.
+  assert.deepEqual(mergeManualBalances({ months: [] }, rows).networth.map((p) => p.total), [1149]);
+});
+
+test('validateBalances / knownAccountIds', () => {
+  const known = knownAccountIds(fixture);
+  for (const id of ['spaar', 'aandelen', 'bolero', 'pensioen', 'groep']) assert.ok(known.has(id), id);
+  assert.deepEqual(validateBalances({ account_id: ' groep ', date: '2026-11-15', amount: 12.345 }, known), [{ account_id: 'groep', date: '2026-11-15', amount: 12.35 }]);
+  assert.throws(() => validateBalances({ account_id: 'groep', date: '2026-11-15', amount: Infinity }, known), /amount/);
+  assert.equal(knownAccountIds(null).size, 0);
+});
+
+test('networth helpers: arbitrary part keys, labels from accounts[]', () => {
+  const nw = [
+    { month: '2026-10', total: 10, parts: { 'Rekening X': 1, zz_9: 2 } },
+    { month: '2026-11', total: 10, parts: { zz_9: 3, nieuw: 4, leeg: null } },
+  ];
+  const accounts = [{ id: 'nieuw', name: 'Nieuwe rekening', type: 'spaar', institution: 'Testbank Z' }, { id: 'zonder-data', name: 'Niets' }, null, { name: 'geen id' }];
+  const parts = networthParts(nw, accounts);
+  assert.deepEqual(parts.map((p) => p.key), ['nieuw', 'Rekening X', 'zz_9']);
+  assert.deepEqual(parts.map((p) => p.label), ['Nieuwe rekening', 'Rekening X', 'zz_9']);
+  assert.equal(parts[0].detail, 'spaar · Testbank Z');
+  assert.equal(new Set(parts.map((p) => p.color)).size, 3);
+  // Without accounts[]: the key is the label (old keys keep their readable label).
+  assert.deepEqual(networthParts(nw).map((p) => p.label), ['Rekening X', 'zz_9', 'nieuw']);
+  assert.equal(partLabel('spaar'), 'Spaarrekening');
+  // Missing parts or networth: nothing breaks.
+  assert.deepEqual(networthParts([{ month: '2026-11', total: 1 }], undefined), []);
+  assert.deepEqual(networthParts(undefined, undefined), []);
+  // Form: accounts[] when present, otherwise the union of parts keys.
+  assert.deepEqual(manualAccounts({ accounts, networth: nw }).map((a) => a.id), ['nieuw', 'zonder-data']);
+  assert.deepEqual(manualAccounts({ networth: nw }).map((a) => a.id), ['Rekening X', 'zz_9', 'nieuw', 'leeg']);
+  assert.deepEqual(manualAccounts({}), []);
+  assert.deepEqual(manualAccounts(fixture).map((a) => a.label), ['Spaarrekening', 'Aandelen', 'Beleggingsrekening', 'Pensioensparen', 'Groepsverzekering']);
+});

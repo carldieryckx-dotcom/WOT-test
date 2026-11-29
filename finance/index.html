@@ -6,7 +6,7 @@
   <meta name="robots" content="noindex,nofollow" />
   <meta name="referrer" content="no-referrer" />
   <title>Financieel overzicht</title>
-  <link rel="stylesheet" href="style.css?v=1" />
+  <link rel="stylesheet" href="style.css?v=2" />
 </head>
 <body>
   <header class="hero">
@@ -90,6 +90,21 @@
         <details class="table-view"><summary>Als tabel</summary><div id="nw-table"></div></details>
       </section>
 
+      <section class="card" id="bal-card" aria-labelledby="bal-title" hidden>
+        <div class="section-head">
+          <h2 id="bal-title">Saldo invoeren</h2>
+          <span class="muted">Manuele rekeningen</span>
+        </div>
+        <form class="filters bal-form" id="bal-form" novalidate>
+          <label>Rekening <select name="account" required></select></label>
+          <label>Datum <input name="date" type="date" required /></label>
+          <label>Saldo (€) <input name="amount" type="number" step="0.01" inputmode="decimal" placeholder="0,00" autocomplete="off" required /></label>
+          <div class="bal-actions"><button class="btn" type="submit">Opslaan</button></div>
+        </form>
+        <p class="note" id="bal-msg" role="status" aria-live="polite"></p>
+        <p class="note">Het saldo telt voor de maand van de datum. Een nieuwer saldo vervangt de waarde uit de ochtendexport voor die maand; het wordt alleen op de server bewaard.</p>
+      </section>
+
       <aside class="footnotes" aria-label="Voorbehouden">
         <p>Voorbehouden</p>
         <ul>
@@ -107,6 +122,6 @@
   <div class="chart-tip" id="tip" hidden></div>
   <footer class="wrap foot">Privé · enkel zichtbaar voor jou</footer>
 
-  <script type="module" src="app.js?v=1"></script>
+  <script type="module" src="app.js?v=2"></script>
 </body>
 </html>

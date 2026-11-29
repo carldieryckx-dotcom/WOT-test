@@ -8,7 +8,8 @@
 //   POST   /api/runs/gpx          multipart upload, field "file" (≤10 MB)
 //   DELETE /api/runs/:id
 //   GET    /api/auth-check        204 when signed in (for Caddy forward_auth on /marathon)
-//   GET    /api/finance           contents of FINANCE_FILE (Access login only, see FINANCE.md)
+//   GET    /api/finance           FINANCE_FILE + manual balances merged (Access login only, see FINANCE.md)
+//   POST   /api/finance/balances  manual balance(s) { account_id, date, amount } (Access login only)
 
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -17,6 +18,7 @@ import { readFile } from 'node:fs/promises';
 import { verifyAccess, AuthError } from '../../lib/access.js';
 import { validateRun, validateSettings, isDate, InputError } from './validate.js';
 import { parseGpx } from './gpx.js';
+import { knownAccountIds, mergeManualBalances, validateBalances } from './finance.js';
 
 export const DEFAULT_FINANCE_FILE = '/var/lib/finance/site-finance.json';
 export const MAX_GPX_BYTES = 10 * 1024 * 1024;
@@ -105,28 +107,48 @@ export function createApp({ store, env = process.env }) {
   app.get('/api/auth-check', (c) => c.body(null, 204));
 
   // Private finance overview (FINANCE.md). The file is maintained by DRX outside the repo
-  // and re-read on every request. Never log or echo its contents.
-  app.get('/api/finance', async (c) => {
-    c.header('cache-control', 'private, no-store');
+  // and re-read on every request. Never log or echo its contents or any amounts.
+  // Returns { text, data } or { res } (an error response).
+  const readFinance = async (c) => {
     const file = env.FINANCE_FILE || DEFAULT_FINANCE_FILE;
     let text;
     try {
       text = await readFile(file, 'utf8');
     } catch (e) {
       if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) {
-        return c.json({ error: 'Nog geen financiële gegevens beschikbaar' }, 404);
+        return { res: c.json({ error: 'Nog geen financiële gegevens beschikbaar' }, 404) };
       }
       console.error(`finance: bestand niet leesbaar (${e?.code || 'onbekende fout'})`);
-      return c.json({ error: 'Financiële gegevens konden niet gelezen worden' }, 500);
+      return { res: c.json({ error: 'Financiële gegevens konden niet gelezen worden' }, 500) };
     }
     try {
-      JSON.parse(text);
+      return { text, data: JSON.parse(text) };
     } catch {
       // Deliberately without the parser message: it can quote part of the file.
       console.error('finance: bestand is geen geldige JSON');
-      return c.json({ error: 'Financiële gegevens zijn ongeldig' }, 502);
+      return { res: c.json({ error: 'Financiële gegevens zijn ongeldig' }, 502) };
     }
-    return c.body(text, 200, { 'content-type': 'application/json; charset=utf-8' });
+  };
+
+  app.get('/api/finance', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    const { res, text, data } = await readFinance(c);
+    if (res) return res;
+    const rows = store.listBalances();
+    // Without manual balances the file goes out byte for byte, as before.
+    const out = rows.length ? JSON.stringify(mergeManualBalances(data, rows)) : text;
+    return c.body(out, 200, { 'content-type': 'application/json; charset=utf-8' });
+  });
+
+  // Manual balances (saldo + datum per rekening), stored in SQLite and merged by GET /api/finance.
+  app.post('/api/finance/balances', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    const body = await readJson(c);
+    const { res, data } = await readFinance(c);
+    if (res) return res;
+    const list = validateBalances(body, knownAccountIds(data));
+    const saved = store.putBalances(list);
+    return c.json({ saved });
   });
 
   app.get('/api/me', (c) => {
