@@ -1,6 +1,6 @@
 import {
   RACE, DEFAULTS, buildPlan, matchRuns, normaliseSettings, daysBetween, fmtPace, fmtDuration, parseDate, TYPE_LABELS, isRun,
-} from './plan.js';
+} from './plan.js?v=3';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

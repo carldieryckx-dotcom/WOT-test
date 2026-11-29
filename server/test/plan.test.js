@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPlan, matchRuns, isRun, LAYOUTS, SPINNING_DOW, SPINNING_TITLE, weekday, maxNextWeekKm, RACE } from '../../marathon/plan.js';
+import { buildPlan, matchRuns, isRun, LAYOUTS, SPINNING_DOW, SPINNING_TITLE, weekday, maxNextWeekKm, RACE, LONG_SHARE, LONG_MAX_MINUTES, riegel } from '../../marathon/plan.js';
 
 // Live settings (issue #14): runsPerWeek 3, rest unchanged.
 const LIVE = { startDate: '2026-11-30', goalTime: '3:59:00', runsPerWeek: 3, currentWeeklyKm: 8, currentLongRunKm: 7, peakWeeklyKm: 60 };
@@ -136,8 +136,8 @@ for (const [name, settings] of SCENARIOS) {
     for (const w of buildPlan(settings).weeks) {
       const sunday = w.days[6];
       assert.equal(weekday(sunday.date), 6);
-      assert.ok(sunday.type === 'long' || sunday.type === 'race', `week ${w.index}: ${sunday.type} op zondag`);
-      assert.equal(w.days.filter((d) => d.type === 'long' || d.type === 'race').length, 1);
+      assert.ok(['long', 'race', 'test'].includes(sunday.type), `week ${w.index}: ${sunday.type} op zondag`);
+      assert.equal(w.days.filter((d) => ['long', 'race', 'test'].includes(d.type)).length, 1);
     }
   });
 }
@@ -177,4 +177,78 @@ test('raceweek: wedstrijd blijft intact', () => {
   assert.equal(race.date, RACE.date);
   assert.equal(race.km, 42.195);
   assert.equal(race.title, 'Skylux Marathon Kortrijk');
+});
+
+// --- Coachreview 29/11: lange loop, intensiteit, herstel in de piek, testwedstrijden, kracht ---
+
+const HARD = new Set(['fartlek', 'tempo', 'interval', 'mp', 'test']);
+const isHard = (d) => HARD.has(d.type) || d.title === 'Lange duurloop met MP';
+
+for (const [name, settings] of SCENARIOS) {
+  test(`${name}: hoogstens twee harde trainingen per week (raceweek uitgezonderd)`, () => {
+    for (const w of buildPlan(settings).weeks.slice(0, -1)) {
+      const hard = w.days.filter(isHard);
+      assert.ok(hard.length <= 2, `week ${w.index}: ${hard.map((d) => d.title).join(', ')}`);
+    }
+  });
+
+  test(`${name}: lange loop binnen het aandeel van de week en hoogstens ~3 uur`, () => {
+    const { weeks, paces, settings: s } = buildPlan(settings);
+    const capKm = (LONG_MAX_MINUTES * 60) / ((paces.long.min + paces.long.max) / 2);
+    for (const w of weeks.slice(0, -1)) {
+      const long = longOf(w);
+      if (!long) continue;
+      assert.ok(long <= capKm + 0.01, `week ${w.index}: ${long} km > ${capKm.toFixed(1)} km`);
+      if (w.index > 1) assert.ok(long <= w.plannedKm * LONG_SHARE[s.runsPerWeek] + 1 + 0.01, `week ${w.index}: ${long} van ${w.plannedKm} km`);
+    }
+  });
+
+  test(`${name}: elke 4e week is een herstelweek, ook in de piek`, () => {
+    for (const w of buildPlan(settings).weeks) {
+      if (w.phase === 'taper') assert.equal(w.cutback, false);
+      else assert.equal(w.cutback, w.index % 4 === 0, `week ${w.index}`);
+    }
+  });
+
+  test(`${name}: twee testwedstrijden in herstelweken, met de tijd die bij het doel hoort`, () => {
+    const { weeks } = buildPlan(settings);
+    const tests = weeks.flatMap((w) => w.days.filter((d) => d.type === 'test').map((d) => ({ w, d })));
+    assert.equal(tests.length, 2);
+    for (const { w, d } of tests) {
+      assert.ok(w.cutback, `test in week ${w.index} is geen herstelweek`);
+      assert.equal(d.dow, 6);
+      assert.ok(isRun(d));
+      assert.match(d.detail, /hoort ongeveer \d/);
+    }
+    assert.equal(tests[0].w.phase, 'build');
+    assert.equal(tests[1].w.phase, 'peak');
+  });
+}
+
+test('4 loopjes: geen twee weken na elkaar een grote lange loop', () => {
+  const { weeks, paces } = buildPlan(SCENARIOS[1][1]);
+  const big = (LONG_MAX_MINUTES * 60) / ((paces.long.min + paces.long.max) / 2) * 0.9;
+  const regular = weeks.filter((w) => !w.cutback && w.phase !== 'taper');
+  for (let j = 1; j < regular.length; j++) {
+    if (regular[j].index !== regular[j - 1].index + 1) continue; // a recovery week sits in between
+    const a = longOf(regular[j - 1]), b = longOf(regular[j]);
+    assert.ok(!(a >= big && b >= big), `weken ${regular[j - 1].index} en ${regular[j].index}: ${a} en ${b} km`);
+  }
+  assert.ok(Math.max(...weeks.slice(0, -1).map(longOf)) >= 26, 'er blijven lange lopen van 26 km of meer');
+});
+
+test('riegel: 3:59 op de marathon komt overeen met ongeveer 52′ op 10 km', () => {
+  const t = riegel(3 * 3600 + 59 * 60, RACE.distanceKm, 10);
+  assert.ok(t > 51 * 60 && t < 53 * 60, `${t} s`);
+});
+
+test('live: twee krachtsessies per week die niet als loopje tellen', () => {
+  for (const w of buildPlan(LIVE).weeks.slice(0, -1)) {
+    const strength = w.days.filter((d) => d.type === 'strength');
+    assert.equal(strength.length, 2, `week ${w.index}`);
+    for (const d of strength) {
+      assert.equal(isRun(d), false);
+      assert.equal(d.km, 0);
+    }
+  }
 });
