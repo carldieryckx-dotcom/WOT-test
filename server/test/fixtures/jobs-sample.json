@@ -1,0 +1,131 @@
+{
+  "_fixture": "TESTDATA",
+  "_note": "Kleine testset voor /jobs (JOBS.md). Niet de echte joblijst: die staat alleen op de server, buiten de repo. De VDAB- en PULPE-items komen uit de voorbeelden in issue #23; de items met example.invalid zijn verzonnen.",
+  "scraped_at": "2026-11-30T13:25:54+01:00",
+  "origin": {
+    "city": "Kortrijk",
+    "lat": 50.8276429,
+    "lon": 3.2659884,
+    "radius_km": 20,
+    "distance_method": "haversine (hemelsbreed vanaf stadscentrum Kortrijk)"
+  },
+  "categories": ["administratie", "sales", "horeca-franchise"],
+  "counts": {
+    "total": 8,
+    "administratie": 3,
+    "sales": 3,
+    "horeca-franchise": 2
+  },
+  "sources": [
+    { "name": "VDAB", "url": "https://www.vdab.be/rest/vindeenjob/v4/vacatureLight/zoek", "status": "ok", "jobs": 5 },
+    { "name": "Franchise.be", "url": "https://www.franchise.be/api/search/ontags", "status": "ok", "jobs": 1 },
+    { "name": "Testbron", "url": "https://example.invalid", "status": "ok", "jobs": 2, "note": "verzonnen testdata" },
+    { "name": "LinkedIn", "url": "https://www.linkedin.com", "status": "skipped", "note": "robots.txt verbiedt o.a. /jobs-guest/; geen login, niet crawlen" }
+  ],
+  "jobs": [
+    {
+      "id": "vdab-75127757",
+      "title": "Allround administratief medewerker",
+      "company": "Bright Plus",
+      "location": "Kortrijk",
+      "distance_km": 0.0,
+      "category": "administratie",
+      "contract_type": "Vaste job",
+      "source": "VDAB",
+      "url": "https://www.vdab.be/vindeenjob/vacatures/75127757/allround-administratief-medewerker",
+      "date_posted": "2026-11-26T01:43:34+01:00",
+      "scraped_at": "2026-11-30T13:25:54+01:00"
+    },
+    {
+      "id": "vdab-75041825",
+      "title": "Administratief Bediende",
+      "company": "Unique Kortrijk",
+      "location": "Kortrijk",
+      "distance_km": 0.0,
+      "category": "administratie",
+      "contract_type": "Vaste job",
+      "source": "VDAB",
+      "url": "https://www.vdab.be/vindeenjob/vacatures/75041825/administratief-bediende",
+      "date_posted": "2026-11-13T03:03:52+01:00",
+      "scraped_at": "2026-11-30T13:25:54+01:00"
+    },
+    {
+      "id": "test-onthaal-izegem",
+      "title": "Onthaalmedewerker (testdata)",
+      "company": "Testbedrijf Izegem",
+      "location": "Izegem",
+      "distance_km": 10.8,
+      "category": "administratie",
+      "contract_type": null,
+      "source": "Testbron",
+      "url": "https://example.invalid/jobs/onthaal-izegem",
+      "date_posted": null,
+      "scraped_at": "2026-11-30T13:25:54+01:00"
+    },
+    {
+      "id": "vdab-75148986",
+      "title": "Technisch accountmanager | bedrijfswagen + 32 verlofdagen | reg",
+      "company": "Match Digital Talent Hunters",
+      "location": "Kortrijk",
+      "distance_km": 0.0,
+      "category": "sales",
+      "contract_type": "Vaste job",
+      "source": "VDAB",
+      "url": "https://www.vdab.be/vindeenjob/vacatures/75148986/technisch-accountmanager-bedrijfswagen-32-verlofdagen-reg",
+      "date_posted": "2026-11-28T12:59:54+01:00",
+      "scraped_at": "2026-11-30T13:25:54+01:00"
+    },
+    {
+      "id": "vdab-75094280",
+      "title": "Internal Accountmanager",
+      "company": "TopTalents",
+      "location": "Kortrijk",
+      "distance_km": 0.0,
+      "category": "sales",
+      "contract_type": "Vaste job",
+      "source": "VDAB",
+      "url": "https://www.vdab.be/vindeenjob/vacatures/75094280/internal-accountmanager",
+      "date_posted": "2026-11-20T15:56:53+01:00",
+      "scraped_at": "2026-11-30T13:25:54+01:00"
+    },
+    {
+      "id": "test-sales-menen",
+      "title": "Vertegenwoordiger buitendienst (testdata)",
+      "company": "Testbedrijf Menen",
+      "location": "Menen",
+      "distance_km": 7.9,
+      "category": "sales",
+      "contract_type": "Interim",
+      "source": "Testbron",
+      "url": "https://example.invalid/jobs/sales-menen",
+      "date_posted": "2026-11-29T09:00:00+01:00",
+      "scraped_at": "2026-11-30T13:25:54+01:00"
+    },
+    {
+      "id": "brand-pulpe-www-franchise-be",
+      "title": "Franchisenemer-uitbater — PULPE. (eerste doelregio o.a. Waregem)",
+      "company": "PULPE.",
+      "location": "Waregem",
+      "distance_km": 13.4,
+      "category": "horeca-franchise",
+      "contract_type": "Zelfstandige activiteit (franchise)",
+      "source": "Franchise.be",
+      "url": "https://www.franchise.be/pulpe",
+      "date_posted": null,
+      "scraped_at": "2026-11-30T13:25:54+01:00"
+    },
+    {
+      "id": "test-franchise-regionaal",
+      "title": "Franchisenemer-uitbater — Testconcept (testdata)",
+      "company": "Testconcept",
+      "location": "West-Vlaanderen",
+      "distance_km": null,
+      "category": "horeca-franchise",
+      "contract_type": "Zelfstandige activiteit (franchise)",
+      "source": "Testbron",
+      "url": "https://example.invalid/franchise/testconcept",
+      "date_posted": null,
+      "scraped_at": "2026-11-30T13:25:54+01:00"
+    }
+  ]
+}

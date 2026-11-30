@@ -6,3 +6,7 @@ server/data/
 *.sqlite-wal
 *.sqlite-shm
 .env
+# Echte joblijsten horen niet in git (zie JOBS.md)
+jobs-*.json
+jobs-*.csv
+!server/test/fixtures/jobs-sample.json
