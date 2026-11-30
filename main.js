@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Font } from 'three/addons/loaders/FontLoader.js';
 import { TTFLoader } from 'three/addons/loaders/TTFLoader.js';
+import { createSky } from './sky.js?v=7';
 import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
 
 // Labels are painted onto canvases, so wait (briefly) for the display font.
@@ -1323,17 +1324,29 @@ let fly = null;
 function flyTo(pos, target, dur = 1.6) {
   fly = { p0: camera.position.clone(), t0: controls.target.clone(), p1: pos.clone(), t1: target.clone(), t: 0, dur };
 }
+/* Sky message board (sky.js + server/src/clouds.js) */
+const sky = createSky({ scene, camera, renderer, flyTo: (p, t) => { exitDrive(); stopTour(); flyTo(p, t); } });
+sky.load();
+setInterval(() => sky.load(), 60_000);
+
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
 /* Picking */
 const pointer = new THREE.Vector2();
 const tooltip = $('tooltip');
 let downAt = null;
-function pick(ev) {
+function setRay(ev) {
   const r = canvas.getBoundingClientRect();
   pointer.x = ((ev.clientX - r.left) / r.width) * 2 - 1;
   pointer.y = -((ev.clientY - r.top) / r.height) * 2 + 1;
   raycaster.setFromCamera(pointer, camera);
+}
+function pickCloud(ev) {
+  setRay(ev);
+  return sky.pick(raycaster);
+}
+function pick(ev) {
+  setRay(ev);
   const pinHit = raycaster.intersectObjects(pins, false)[0];
   if (pinHit) return pinHit.object.userData.stop;
   const hit = raycaster.intersectObjects(islandMeshes, false)[0];
@@ -1347,10 +1360,11 @@ function pick(ev) {
 }
 canvas.addEventListener('pointermove', (ev) => {
   if (drive.on || ev.buttons) { tooltip.hidden = true; return; }
-  const i = pick(ev);
-  if (i === null) { tooltip.hidden = true; canvas.style.cursor = ''; return; }
+  const cloud = pickCloud(ev);
+  const i = cloud ? null : pick(ev);
+  if (!cloud && i === null) { tooltip.hidden = true; canvas.style.cursor = ''; return; }
   tooltip.hidden = false;
-  tooltip.textContent = `${i + 1}. ${STOPS[i].name}`;
+  tooltip.textContent = cloud ? `${cloud.data.name}: ${cloud.data.message}` : `${i + 1}. ${STOPS[i].name}`;
   tooltip.style.left = ev.clientX + 'px';
   tooltip.style.top = ev.clientY + 'px';
   canvas.style.cursor = 'pointer';
@@ -1362,6 +1376,8 @@ canvas.addEventListener('pointerup', (ev) => {
   const moved = Math.hypot(ev.clientX - downAt[0], ev.clientY - downAt[1]);
   downAt = null;
   if (moved > 6) return;
+  const cloud = pickCloud(ev);
+  if (cloud) { sky.focus(cloud); return; }
   const i = pick(ev);
   if (i !== null) { stopTour(); selectStop(i); }
 });
@@ -1414,6 +1430,7 @@ function animate() {
   coasterCar.position.copy(coasterCurve.getPointAt(cu));
   coasterCar.lookAt(tmpV.copy(coasterCurve.getPointAt((cu + 0.005) % 1)));
 
+  sky.update(t, realDt);
   clouds.forEach((c) => { c.position.x += c.userData.speed * dt; if (c.position.x > 170) c.position.x = -170; });
   sharks.forEach((s) => {
     const a = t * s.speed + s.phase;
@@ -1489,3 +1506,62 @@ letterSpots.forEach((l) => {
 animate();
 $('loader').classList.add('done');
 flyTo(OVERVIEW.pos, OVERVIEW.target, 2.8);
+
+/* ------------------------------------------------------------------ *
+ *  "Write in the sky" dialog
+ * ------------------------------------------------------------------ */
+{
+  const dlg = $('sky-dialog');
+  const form = $('sky-form');
+  const status = $('sky-status');
+  const count = $('sky-count');
+  const send = $('sky-send');
+  const MAX = 180;
+  let pending = null; // challenge being solved in the background
+  const chars = (s) => [...s.trim()].length;
+  const prepare = () => {
+    pending = sky.challenge();
+    pending.catch(() => {});
+  };
+  const refresh = () => {
+    const n = chars(form.message.value);
+    count.textContent = `${n}/${MAX}`;
+    count.classList.toggle('over', n > MAX);
+    send.disabled = !form.name.value.trim() || n === 0 || n > MAX;
+  };
+  form.addEventListener('input', refresh);
+  $('btn-sky').addEventListener('click', async () => {
+    status.textContent = '';
+    status.className = 'sky-status';
+    refresh();
+    dlg.showModal();
+    if (sky.available === false && !(await sky.load())) {
+      status.textContent = 'The message board is not available on this copy of the site.';
+      send.disabled = true;
+      return;
+    }
+    prepare();
+    sky.overview();
+  });
+  $('sky-cancel').addEventListener('click', () => dlg.close());
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    send.disabled = true;
+    status.className = 'sky-status';
+    status.textContent = 'Sending…';
+    try {
+      const ch = await (pending || (prepare(), pending));
+      const wait = ch.readyAt - performance.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      const item = await sky.post({ name: form.name.value, message: form.message.value, website: form.website.value }, ch);
+      form.message.value = '';
+      dlg.close();
+      if (item) sky.focus(item);
+    } catch (err) {
+      status.className = 'sky-status error';
+      status.textContent = err.message;
+      prepare(); // a fresh token for the next try
+      refresh();
+    }
+  });
+}

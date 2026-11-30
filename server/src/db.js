@@ -5,6 +5,8 @@
 //   runs  – one row per run; UNIQUE(date, km_x100) skips duplicates on date + distance
 //   manual_balances – manual account balances for /finance (FINANCE.md); one row per
 //                     (account_id, date), POST /api/finance/balances upserts
+//   clouds – public sky messages (server/src/clouds.js); rows older than 24 h are purged
+//   cloud_nonces – used challenge tokens (single use), purged when expired
 
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
@@ -35,6 +37,18 @@ CREATE TABLE IF NOT EXISTS manual_balances (
   amount     REAL NOT NULL,                -- euro
   updated_at TEXT NOT NULL,                -- ISO timestamp (UTC) of the last write
   PRIMARY KEY (account_id, date)
+);
+CREATE TABLE IF NOT EXISTS clouds (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT    NOT NULL,
+  message    TEXT    NOT NULL,
+  visitor    TEXT    NOT NULL,             -- HMAC of the IP address, never the IP itself
+  created_at INTEGER NOT NULL              -- epoch ms
+);
+CREATE INDEX IF NOT EXISTS clouds_created ON clouds (created_at);
+CREATE TABLE IF NOT EXISTS cloud_nonces (
+  nonce      TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL              -- epoch ms
 );
 `;
 
@@ -78,7 +92,17 @@ function createStore(db) {
       'INSERT INTO manual_balances (account_id, date, amount, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (account_id, date) DO UPDATE SET amount = excluded.amount, updated_at = excluded.updated_at',
     ),
     balList: db.prepare('SELECT account_id, date, amount, updated_at FROM manual_balances ORDER BY date, account_id'),
+    cloudAdd: db.prepare('INSERT INTO clouds (name, message, visitor, created_at) VALUES (?, ?, ?, ?) RETURNING id, name, message, created_at'),
+    cloudList: db.prepare('SELECT id, name, message, created_at FROM clouds WHERE created_at >= ? ORDER BY created_at DESC LIMIT 200'),
+    cloudPurge: db.prepare('DELETE FROM clouds WHERE created_at < ?'),
+    cloudDel: db.prepare('DELETE FROM clouds WHERE id = ?'),
+    cloudByVisitor: db.prepare('SELECT created_at FROM clouds WHERE visitor = ? AND created_at >= ?'),
+    cloudCount: db.prepare('SELECT COUNT(*) AS n FROM clouds WHERE created_at >= ?'),
+    cloudText: db.prepare('SELECT 1 FROM clouds WHERE lower(message) = lower(?) AND created_at >= ? LIMIT 1'),
+    nonceUse: db.prepare('INSERT INTO cloud_nonces (nonce, expires_at) VALUES (?, ?) ON CONFLICT (nonce) DO NOTHING'),
+    noncePurge: db.prepare('DELETE FROM cloud_nonces WHERE expires_at < ?'),
   };
+  const toCloud = (r) => ({ id: Number(r.id), name: r.name, message: r.message, createdAt: Number(r.created_at) });
 
   /** Inserts one validated run. Returns { run, created }. A duplicate (date + distance) is skipped. */
   function addRun(r) {
@@ -136,6 +160,32 @@ function createStore(db) {
     },
     deleteRun(id) {
       return Number(q.del.run(id).changes) > 0;
+    },
+    addCloud({ name, message, visitor, createdAt }) {
+      return toCloud(q.cloudAdd.get(name, message, visitor, createdAt));
+    },
+    listClouds(since) {
+      return q.cloudList.all(since).map(toCloud);
+    },
+    purgeClouds(before) {
+      q.cloudPurge.run(before);
+    },
+    deleteCloud(id) {
+      return Number(q.cloudDel.run(id).changes) > 0;
+    },
+    cloudsByVisitor(visitor, since) {
+      return q.cloudByVisitor.all(visitor, since).map((r) => ({ createdAt: Number(r.created_at) }));
+    },
+    countCloudsSince(since) {
+      return Number(q.cloudCount.get(since).n);
+    },
+    cloudTextExists(message, since) {
+      return Boolean(q.cloudText.get(message, since));
+    },
+    /** Marks a challenge nonce as used. False when it was used before. */
+    useCloudNonce(nonce, expiresAt, now) {
+      q.noncePurge.run(now);
+      return Number(q.nonceUse.run(nonce, expiresAt).changes) > 0;
     },
     close() {
       db.close();
