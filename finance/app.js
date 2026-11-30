@@ -1,18 +1,15 @@
-// Financieel overzicht. Pure JS + SVG, geen externe requests behalve /api/finance.
+// Financieel overzicht. Pure JS + SVG, geen externe requests behalve /api/finance
+// (GET) en /api/finance/balances (POST, manuele saldi).
 // Schema: zie FINANCE.md. Alle tekst uit de data gaat via esc() de DOM in.
 
 import { monthlyAmount } from './interval.js?v=1';
+import { networthParts, manualAccounts } from './networth.js?v=2';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const TZ = 'Europe/Brussels';
 const PAGE = 50;
-const NW_PARTS = [
-  ['spaar', 'Spaarrekening', 'var(--s-spending)'],
-  ['aandelen', 'Aandelen', 'var(--s-3)'],
-  ['bolero', 'Bolero', 'var(--s-4)'],
-];
 
 const eur = new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR' });
 const eur0 = new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
@@ -62,39 +59,34 @@ function showError(text) {
   $('updated').textContent = 'Geen gegevens';
 }
 
-async function load() {
+// Haalt /api/finance op. Geeft { data } of { error: tekst }.
+async function fetchData() {
   let res;
   try {
     res = await fetch('/api/finance', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' } });
   } catch {
-    showError('Geen verbinding met de server. Controleer je internetverbinding en herlaad de pagina.');
-    return;
+    return { error: 'Geen verbinding met de server. Controleer je internetverbinding en herlaad de pagina.' };
   }
   if (res.status === 401 || res.status === 403) {
-    showError('Je bent niet (meer) aangemeld of hebt geen toegang. Herlaad de pagina om opnieuw in te loggen.');
-    return;
+    return { error: 'Je bent niet (meer) aangemeld of hebt geen toegang. Herlaad de pagina om opnieuw in te loggen.' };
   }
-  if (res.status === 404) {
-    showError('Er zijn nog geen financiële gegevens beschikbaar.');
-    return;
-  }
-  if (!res.ok) {
-    showError(`De gegevens konden niet geladen worden (fout ${res.status}). Probeer het later opnieuw.`);
-    return;
-  }
+  if (res.status === 404) return { error: 'Er zijn nog geen financiële gegevens beschikbaar.' };
+  if (!res.ok) return { error: `De gegevens konden niet geladen worden (fout ${res.status}). Probeer het later opnieuw.` };
   let data;
   try {
     data = await res.json();
   } catch {
     // Bv. een loginpagina van Cloudflare Access na een verlopen sessie.
-    showError('Onverwacht antwoord van de server. Je sessie is mogelijk verlopen: herlaad de pagina.');
-    return;
+    return { error: 'Onverwacht antwoord van de server. Je sessie is mogelijk verlopen: herlaad de pagina.' };
   }
-  if (!data || !Array.isArray(data.months)) {
-    showError('De gegevens hebben een onverwacht formaat.');
-    return;
-  }
-  init(data);
+  if (!data || !Array.isArray(data.months)) return { error: 'De gegevens hebben een onverwacht formaat.' };
+  return { data };
+}
+
+async function load() {
+  const { data, error } = await fetchData();
+  if (error) showError(error);
+  else init(data);
 }
 
 function init(data) {
@@ -143,6 +135,7 @@ function init(data) {
   renderPayments();
   renderSubscriptions();
   renderNetworth();
+  setupBalanceForm();
   let t;
   window.addEventListener('resize', () => { clearTimeout(t); t = setTimeout(() => { renderBars(); renderNetworth(); }, 150); });
 }
@@ -372,9 +365,14 @@ function renderNetworth() {
     $('nw-legend').innerHTML = ''; $('nw-table').innerHTML = ''; $('nw-note').hidden = true;
     return;
   }
-  const parts = NW_PARTS.filter(([k]) => nw.some((p) => Number.isFinite(Number(p.parts?.[k]))));
+  // Elk deel in parts, ongeacht naam of aantal; labels uit accounts[] (zie networth.js).
+  const parts = networthParts(nw, state.data.accounts).map(({ key, label, detail, color }) => [key, label, color, detail]);
+  const partVal = (p, k) => {
+    const v = p.parts && typeof p.parts === 'object' ? p.parts[k] : undefined;
+    return v == null || v === '' || !Number.isFinite(Number(v)) ? NaN : Number(v);
+  };
   const W = chartWidth(el), H = 260, padL = 60, padR = 12, padT = 12, padB = 26;
-  const vals = nw.flatMap((p) => [num(p.total), ...parts.map(([k]) => num(p.parts?.[k]))]);
+  const vals = nw.flatMap((p) => [num(p.total), ...parts.map(([k]) => partVal(p, k)).filter(Number.isFinite)]);
   const ticks = niceTicks(Math.max(1, ...vals), Math.min(0, ...vals));
   const lo = ticks[0], hi = ticks.at(-1);
   const y = (v) => padT + (H - padT - padB) * (1 - (v - lo) / (hi - lo || 1));
@@ -403,7 +401,7 @@ function renderNetworth() {
       svg += `<text x="${x(i)}" y="${H - 8}" text-anchor="middle">${esc(fmtMonthShort(p.month))}${String(p.month).slice(5) === '01' || i === 0 ? ` ’${String(p.month).slice(2, 4)}` : ''}</text>`;
     }
   });
-  parts.forEach(([k, , color]) => { svg += line((p) => (p.parts && p.parts[k] != null ? num(p.parts[k]) : NaN), 'part', color); });
+  parts.forEach(([k, , color]) => { svg += line((p) => partVal(p, k), 'part', color); });
   svg += line((p) => num(p.total), 'total');
   svg += '<line class="cross" id="nw-cross" y1="0" y2="0" x1="0" x2="0" visibility="hidden"/>';
   nw.forEach((p, i) => {
@@ -423,19 +421,78 @@ function renderNetworth() {
       cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i));
       cross.setAttribute('y1', padT); cross.setAttribute('y2', H - padB);
       cross.setAttribute('visibility', 'visible');
-      const lines = parts.filter(([k]) => p.parts?.[k] != null).map(([k, label]) => `${label} ${fmtEur(p.parts[k])}`);
+      const lines = parts.filter(([k]) => Number.isFinite(partVal(p, k))).map(([k, label]) => `${esc(label)} ${fmtEur(partVal(p, k))}`);
       tipAt(r, `<b>${esc(fmtMonth(p.month))}</b>${p.estimated ? ' (geschat)' : ''}<br>Totaal ${fmtEur(p.total)}${lines.length ? `<br>${lines.join(' · ')}` : ''}`);
     });
     r.addEventListener('mouseleave', () => { cross.setAttribute('visibility', 'hidden'); hideTip(); });
   });
 
   $('nw-legend').innerHTML = [`<span><i class="sw sw-line" style="background:var(--s-income)"></i>Totaal</span>`,
-    ...parts.map(([, label, color]) => `<span><i class="sw sw-line" style="background:${color};opacity:.6"></i>${label}</span>`)].join('');
-  $('nw-note').hidden = !anyEst;
-  $('nw-note').textContent = 'Open bolletjes en stippellijn: geschat vermogen, teruggerekend. Het totaal bevat ook de zichtrekeningen en is dus meer dan de som van de onderdelen.';
-  $('nw-table').innerHTML = `<table class="tbl"><thead><tr><th>Maand</th><th class="num">Totaal</th>${parts.map(([, l]) => `<th class="num hide-sm">${l}</th>`).join('')}</tr></thead><tbody>${
-    nw.slice().reverse().map((p) => `<tr><td>${esc(fmtMonth(p.month))}${p.estimated ? ' <span class="tag">geschat</span>' : ''}</td><td class="num">${fmtEur(p.total)}</td>${parts.map(([k]) => `<td class="num hide-sm">${p.parts?.[k] == null ? '–' : fmtEur(p.parts[k])}</td>`).join('')}</tr>`).join('')
+    ...parts.map(([, label, color, detail]) => `<span${detail ? ` title="${esc(detail)}"` : ''}><i class="sw sw-line" style="background:${color};opacity:.6"></i>${esc(label)}</span>`)].join('');
+  $('nw-note').hidden = !anyEst && !parts.length;
+  $('nw-note').textContent = `${anyEst ? 'Open bolletjes en stippellijn: geschat vermogen, teruggerekend. ' : ''}${parts.length ? 'Het totaal kan ook rekeningen bevatten die niet apart getoond worden en is dan meer dan de som van de onderdelen.' : ''}`;
+  $('nw-table').innerHTML = `<table class="tbl"><thead><tr><th>Maand</th><th class="num">Totaal</th>${parts.map(([, l, , d]) => `<th class="num hide-sm"${d ? ` title="${esc(d)}"` : ''}>${esc(l)}</th>`).join('')}</tr></thead><tbody>${
+    nw.slice().reverse().map((p) => `<tr><td>${esc(fmtMonth(p.month))}${p.estimated ? ' <span class="tag">geschat</span>' : ''}</td><td class="num">${fmtEur(p.total)}</td>${parts.map(([k]) => `<td class="num hide-sm">${Number.isFinite(partVal(p, k)) ? fmtEur(partVal(p, k)) : '–'}</td>`).join('')}</tr>`).join('')
   }</tbody></table>`;
+}
+
+/* ---------------- Manuele saldi ---------------- */
+function renderBalanceOptions() {
+  const f = $('bal-form');
+  const list = manualAccounts(state.data);
+  $('bal-card').hidden = !list.length;
+  const keep = f.account.value;
+  f.account.innerHTML = list.map((a) => `<option value="${esc(a.id)}">${esc(a.label)}${a.detail ? ` (${esc(a.detail)})` : ''}</option>`).join('');
+  if (list.some((a) => a.id === keep)) f.account.value = keep;
+}
+
+function setupBalanceForm() {
+  const f = $('bal-form');
+  const msg = $('bal-msg');
+  f.date.value = today;
+  f.date.max = today;
+  renderBalanceOptions();
+  const say = (text, bad = false) => { msg.textContent = text; msg.classList.toggle('neg', bad); };
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const amount = f.amount.valueAsNumber;
+    const date = f.date.value;
+    if (!f.account.value) return say('Kies een rekening.', true);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return say('Kies een geldige datum.', true);
+    if (!Number.isFinite(amount)) return say('Vul een geldig saldo in (bv. 1234,56).', true);
+    const btn = f.querySelector('button[type="submit"]');
+    btn.disabled = true;
+    say('Opslaan…');
+    try {
+      let res;
+      try {
+        res = await fetch('/api/finance/balances', {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ account_id: f.account.value, date, amount }),
+        });
+      } catch {
+        return say('Geen verbinding met de server. Probeer het opnieuw.', true);
+      }
+      if (res.status === 401 || res.status === 403) return say('Je bent niet (meer) aangemeld. Herlaad de pagina.', true);
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        return say(body?.error ? `Niet opgeslagen: ${body.error}` : `Niet opgeslagen (fout ${res.status}).`, true);
+      }
+      // Opnieuw ophalen zodat de grafiek meteen de manuele waarde toont.
+      const { data, error } = await fetchData();
+      if (error) return say(`Opgeslagen, maar herladen mislukte: ${error}`, true);
+      state.data = data;
+      renderNetworth();
+      renderBalanceOptions();
+      f.amount.value = '';
+      say('Opgeslagen.');
+    } finally {
+      btn.disabled = false;
+    }
+  });
 }
 
 load();
