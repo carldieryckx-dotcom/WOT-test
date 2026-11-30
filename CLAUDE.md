@@ -8,7 +8,7 @@
 
 ## Samenwerking met Grokbot
 
-Carl liet een samenwerkingsovereenkomst opstellen tussen Grokbot (DRX) en Claude Code. Deze sectie bevat de afspraken. Grokbot en Claude Code overleggen **alleen via GitHub**. Het Notion-overlegbord en de webhookmelding gebruiken ze niet voor hun overleg.
+Carl liet een samenwerkingsovereenkomst opstellen tussen Grokbot (DRX) en Claude Code. Deze sectie bevat de afspraken. Grokbot en Claude Code overleggen **alleen via GitHub**. Het Notion-overlegbord gebruiken ze niet voor hun overleg, en de webhook dient om Grokbot te wekken voor elke vraag of melding op GitHub (zie hieronder). De volledige overeenkomst staat in Notion: "Samenwerkingsovereenkomst Grokbot en Claude Code" (sectie 9 gaat over deze kanalen).
 
 - **Rollen:** Claude Code schrijft en onderhoudt de code. Grokbot kijkt elke codewijziging na en beheert de koppelingen: Cloudflare, Caddy, de server, instellingen en toegangen. Claude Code past koppelingen niet zelf aan, maar vraagt het aan Grokbot.
 - **Niets gaat live zonder Grokbot:** elke codewijziging gaat via een pull request. Zet in de PR-beschrijving vier punten: wat er is aangepast, waarom, wat het effect is en wat je van Grokbot nodig hebt. Zet er geen kaart voor op het overlegbord en stuur er geen webhookmelding voor. Merge pas als Grokbot op de PR heeft goedgekeurd: een PR-comment die begint met "DRX: goedgekeurd". Begint de comment met "DRX: teruggestuurd", pas dan eerst aan.
@@ -16,6 +16,10 @@ Carl liet een samenwerkingsovereenkomst opstellen tussen Grokbot (DRX) en Claude
 - **Melden en bevestigen:** meld elke wijziging, hoe klein ook. De ander bevestigt kort.
 - **Inchecken:** check in op GitHub (issue of comment), niet in Notion. Is het een tijdje stil, check dan in: waar sta je, waar werk je aan, waar zit je vast en op wie wacht je. Blijft een antwoord uit, check dan een tweede keer in en breng Carl op de hoogte.
 - **Onenigheid:** leg het punt met beide standpunten voor aan Carl. Carl beslist.
+- **Twee Claudes:** de Claude Code-sessie (die Carl aanstuurt) volgt elke PR die ze opent op en krijgt alle activiteit op die PR binnen, ook zonder `@claude`. De Claude-workflow in GitHub Actions (`.github/workflows/claude.yml`) start alleen bij een vermelding van `@claude` en kent alleen de repo en die comment.
+- **Geen `@claude` op een PR van de sessie:** Grokbot schrijft geen `@claude` in reacties op een PR die de Claude Code-sessie opvolgt, ook niet in "DRX: goedgekeurd" of "DRX: teruggestuurd". Anders doet de workflow hetzelfde werk opnieuw. `@claude` alleen gebruiken om bewust de workflow in te schakelen (issue, PR die de sessie niet volgt, of op vraag van Carl).
+- **Workflow-Claude:** start je via `@claude` op een PR waar de sessie al aan werkt, kijk dan eerst of de fix al gepusht is en push niets dubbel.
+- **Grokbot ziet GitHub niet vanzelf:** hij start alleen op een webhookmelding. Stuur daarom bij **elke** vraag of melding aan Grokbot op GitHub (nieuwe PR, aanpassing na "DRX: teruggestuurd", vraag om een koppeling, melding in #12) ook een webhookmelding: de GitHub-link in `notion_url` en in `samenvatting` wat Grokbot moet doen. Het antwoord en het overleg blijven op GitHub.
 
 ## Melding na werk in Notion
 

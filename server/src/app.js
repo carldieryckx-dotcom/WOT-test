@@ -11,6 +11,8 @@
 //   GET    /api/finance           FINANCE_FILE + manual balances merged (Access login only, see FINANCE.md)
 //   POST   /api/finance/balances  manual balance(s) { account_id, date, amount } (Access login only)
 //   GET    /api/jobs              JOBS_FILE as-is (Access login only, see JOBS.md)
+//   DELETE /api/clouds/:id        remove a sky message (moderation, Access login only)
+//   /public-api/clouds*           public sky message board, see src/clouds.js (no login, bot-protected)
 
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -20,6 +22,7 @@ import { verifyAccess, AuthError } from '../../lib/access.js';
 import { validateRun, validateSettings, isDate, InputError } from './validate.js';
 import { parseGpx } from './gpx.js';
 import { manualAccountIds, mergeManualBalances, validateBalances } from './finance.js';
+import { registerClouds, isCrossSite } from './clouds.js';
 
 export const DEFAULT_FINANCE_FILE = '/var/lib/finance/site-finance.json';
 export const DEFAULT_JOBS_FILE = '/var/lib/jobs/jobs.json';
@@ -51,7 +54,7 @@ function bearer(c) {
   return m ? m[1] : null;
 }
 
-export function createApp({ store, env = process.env }) {
+export function createApp({ store, env = process.env, now = () => Date.now() }) {
   const app = new Hono();
   const timeZone = env.TIMEZONE || 'Europe/Brussels';
 
@@ -61,6 +64,9 @@ export function createApp({ store, env = process.env }) {
     return c.json({ error: status === 500 ? 'Serverfout' : err.message }, status);
   });
   app.notFound((c) => c.json({ error: 'Niet gevonden' }, 404));
+
+  // Public sky message board: outside /api, so no Access login (bot protection in clouds.js).
+  registerClouds(app, { store, env, now });
 
   // Body size limit (also for chunked uploads): 10 MB for GPX, 2 MB for JSON.
   const tooBig = (mb) => (c) => c.json({ error: `Bestand of verzoek te groot (max ${mb} MB)` }, 413);
@@ -87,8 +93,7 @@ export function createApp({ store, env = process.env }) {
       const user = await verifyAccess(c.req.raw, env, { directLocal: isDirectLocal(c) });
       // Cookie-based login: refuse cross-site writes.
       if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) {
-        const origin = c.req.header('origin');
-        if (origin && origin !== 'null' && new URL(origin).host !== new URL(c.req.url).host) {
+        if (isCrossSite(c.req.header('origin'), c.req.url)) {
           throw new AuthError('Verzoek van een andere site geweigerd', 403);
         }
       }
@@ -253,6 +258,13 @@ export function createApp({ store, env = process.env }) {
     const out = store.addRun({ ...run, source: 'gpx' });
     const { points, elapsedS, start } = gpx;
     return c.json({ ...result(out), gpx: { date: gpx.date, start, km: gpx.km, durationS: gpx.durationS, elapsedS, avgHr: gpx.avgHr, points } }, out.created ? 201 : 200);
+  });
+
+  app.delete('/api/clouds/:id', (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id) || id <= 0) throw new InputError('Ongeldig id');
+    if (!store.deleteCloud(id)) return c.json({ error: 'Bericht niet gevonden' }, 404);
+    return c.json({ ok: true });
   });
 
   app.delete('/api/runs/:id', (c) => {

@@ -8,6 +8,12 @@ carldrx.io {
 		reverse_proxy 127.0.0.1:8788
 	}
 
+	# Prikbord in de lucht: publiek (geen Cloudflare Access), botbescherming zit in de API (server/src/clouds.js)
+	# Voor een bestaande, live config: voeg ENKEL dit blok toe (vóór de catch-all handle) en laat de rest ongemoeid.
+	handle /public-api* {
+		reverse_proxy 127.0.0.1:8788
+	}
+
 	# Marathonpagina: statisch, maar pas na controle van de Access-login door de API
 	# (tweede lijn achter Cloudflare Access; faalt dicht als de service niet draait).
 	handle /marathon* {
