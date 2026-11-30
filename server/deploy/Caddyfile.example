@@ -9,6 +9,7 @@ carldrx.io {
 	}
 
 	# Prikbord in de lucht: publiek (geen Cloudflare Access), botbescherming zit in de API (server/src/clouds.js)
+	# Voor een bestaande, live config: voeg ENKEL dit blok toe (vóór de catch-all handle) en laat de rest ongemoeid.
 	handle /public-api* {
 		reverse_proxy 127.0.0.1:8788
 	}

@@ -51,6 +51,6 @@ Het id staat in `GET /public-api/clouds`.
 
 ## Nodig op de server (Grokbot)
 
-- Caddy: een blok `handle /public-api* { reverse_proxy 127.0.0.1:8788 }` (zie `server/deploy/Caddyfile.example`).
+- Caddy: voeg aan de bestaande, live config **enkel** het blok `handle /public-api* { reverse_proxy 127.0.0.1:8788 }` toe, vóór de catch-all `handle`. De rest van `server/deploy/Caddyfile.example` is een voorbeeld; de live config heeft extra regels (noindex, robots, blokkades) die moeten blijven.
 - Cloudflare Access mag `/public-api` **niet** afschermen. Alleen `/api` en `/marathon` blijven achter Access.
 - De limiet per bezoeker gebruikt `CF-Connecting-IP`. Zorg dat de server alleen verkeer via Cloudflare aanneemt, anders kan iemand die header vervalsen.

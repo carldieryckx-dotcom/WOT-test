@@ -19,6 +19,7 @@
 // Messages and the hashed IPs are deleted 24 h after posting. Raw IPs are never stored.
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { bodyLimit } from 'hono/body-limit';
 
 export const CLOUD_TTL_MS = 24 * 3600_000;
 export const MAX_NAME = 30;
@@ -36,6 +37,19 @@ export class CloudError extends Error {
   constructor(message, status = 400) {
     super(message);
     this.status = status;
+  }
+}
+
+/**
+ * True when a write comes from another site. A missing Origin (or "null") counts as same-site;
+ * an Origin that is not a valid URL counts as cross-site instead of throwing.
+ */
+export function isCrossSite(origin, requestUrl) {
+  if (!origin || origin === 'null') return false;
+  try {
+    return new URL(origin).host !== new URL(requestUrl).host;
+  } catch {
+    return true;
   }
 }
 
@@ -119,8 +133,7 @@ export function registerClouds(app, { store, env = process.env, now = () => Date
     publicHeaders(c);
     // Same-site writes only.
     if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) {
-      const origin = c.req.header('origin');
-      if (origin && origin !== 'null' && new URL(origin).host !== new URL(c.req.url).host) {
+      if (isCrossSite(c.req.header('origin'), c.req.url)) {
         return c.json({ error: 'Cross-site request refused' }, 403);
       }
       const len = Number(c.req.header('content-length') || 0);
@@ -142,7 +155,9 @@ export function registerClouds(app, { store, env = process.env, now = () => Date
     return c.json({ token, difficulty, minWaitMs: MIN_FILL_MS });
   });
 
-  app.post('/public-api/clouds', async (c) => {
+  // bodyLimit also stops chunked uploads without Content-Length before they are buffered.
+  const limit = bodyLimit({ maxSize: MAX_BODY, onError: (c) => c.json({ error: 'Request too large' }, 413) });
+  app.post('/public-api/clouds', limit, async (c) => {
     const t = now();
     const raw = await c.req.text();
     if (raw.length > MAX_BODY) return c.json({ error: 'Request too large' }, 413);

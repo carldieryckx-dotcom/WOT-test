@@ -135,3 +135,28 @@ test('moderation: DELETE /api/clouds/:id behind Access', async () => {
   assert.equal((await call(`/api/clouds/${id}`, { method: 'DELETE' })).status, 200);
   assert.equal((await call('/public-api/clouds')).body.clouds.length, 0);
 });
+
+test('large or chunked bodies are refused before they are buffered', async () => {
+  // Chunked upload without Content-Length, ~5 MB.
+  const chunk = new TextEncoder().encode('x'.repeat(64 * 1024));
+  let sent = 0;
+  const stream = new ReadableStream({
+    pull(ctrl) {
+      if (sent >= 80) return ctrl.close();
+      sent++;
+      ctrl.enqueue(chunk);
+    },
+  });
+  const res = await fetch(base + '/public-api/clouds', { method: 'POST', headers: { 'content-type': 'application/json' }, body: stream, duplex: 'half' });
+  assert.equal(res.status, 413);
+  assert.ok(sent < 80, `stopped reading early (read ${sent} of 80 chunks)`);
+  const big = await call('/public-api/clouds', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'a', message: 'x'.repeat(5000) }) });
+  assert.equal(big.status, 413);
+});
+
+test('an invalid Origin header is refused with 403, not a server error', async () => {
+  const opts = { method: 'POST', headers: { 'content-type': 'application/json', origin: 'nonsense' }, body: '{}' };
+  assert.equal((await call('/public-api/clouds', opts)).status, 403);
+  assert.equal((await call('/api/settings', { ...opts, method: 'PUT' })).status, 403);
+  assert.equal((await call('/api/settings', { ...opts, method: 'PUT', headers: { ...opts.headers, origin: 'https://evil.example' } })).status, 403);
+});

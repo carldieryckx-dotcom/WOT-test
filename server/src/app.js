@@ -21,7 +21,7 @@ import { verifyAccess, AuthError } from '../../lib/access.js';
 import { validateRun, validateSettings, isDate, InputError } from './validate.js';
 import { parseGpx } from './gpx.js';
 import { manualAccountIds, mergeManualBalances, validateBalances } from './finance.js';
-import { registerClouds } from './clouds.js';
+import { registerClouds, isCrossSite } from './clouds.js';
 
 export const DEFAULT_FINANCE_FILE = '/var/lib/finance/site-finance.json';
 export const MAX_GPX_BYTES = 10 * 1024 * 1024;
@@ -91,8 +91,7 @@ export function createApp({ store, env = process.env, now = () => Date.now() }) 
       const user = await verifyAccess(c.req.raw, env, { directLocal: isDirectLocal(c) });
       // Cookie-based login: refuse cross-site writes.
       if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) {
-        const origin = c.req.header('origin');
-        if (origin && origin !== 'null' && new URL(origin).host !== new URL(c.req.url).host) {
+        if (isCrossSite(c.req.header('origin'), c.req.url)) {
           throw new AuthError('Verzoek van een andere site geweigerd', 403);
         }
       }
