@@ -1,10 +1,12 @@
 # Prikbord in de lucht
 
-Bezoekers van de Marketingland-site (`/`) schrijven met hun naam een bericht van maximaal 180 tekens. Het bericht zweeft 24 uur in een wolk achter het Diagnosis-eiland. In de laatste 4 uur vervaagt het, daarna verdwijnt het.
+Bezoekers van de Marketingland-site (`/`) schrijven met hun naam een bericht van maximaal 180 tekens. Een vliegtuigje trekt het bericht 24 uur lang op een sleepbanner rond, in een cirkel boven het eiland. In de laatste 4 uur vervaagt het, daarna verdwijnt het.
+
+**Vliegtuigjes (`sky.js`):** één cirkel (straal 85) rond het eiland op drie vlieghoogtes (50, 63 en 76; alles op het eiland blijft onder 40). Per hoogte 10 plaatsen, de hoogtes schuiven een derde plaats op, zodat vliegtuigjes en banners elkaar niet raken. De banner is een stuk van een cilinder en is van beide kanten leesbaar. Er vliegen maximaal 24 tegelijk: de 8 nieuwste altijd, de andere wisselen elke 2 minuten af (zo komen ook 150 berichten aan bod). Vliegtuigjes vlak voor de camera vervagen. Klik op een banner: de camera vliegt ernaast en vliegt mee tot je zelf draait.
 
 | Onderdeel | Waar |
 |---|---|
-| Wolken, formulier, rekenproef in de browser | `sky.js`, knop en dialoog in `index.html`, aansturing in `main.js` |
+| Vliegtuigjes, formulier, rekenproef in de browser | `sky.js`, knop en dialoog in `index.html`, aansturing in `main.js` |
 | API | `server/src/clouds.js`, geregistreerd in `server/src/app.js` |
 | Opslag | SQLite: tabellen `clouds` en `cloud_nonces` (in dezelfde `data.sqlite` als het marathonschema) |
 | Tests | `server/test/clouds.test.js` |
