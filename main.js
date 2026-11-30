@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Font } from 'three/addons/loaders/FontLoader.js';
 import { TTFLoader } from 'three/addons/loaders/TTFLoader.js';
-import { createSky } from './sky.js?v=7';
+import { createSky } from './sky.js?v=8';
 import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
 
 // Labels are painted onto canvases, so wait (briefly) for the display font.
@@ -1108,7 +1108,8 @@ const clouds = [];
       s.position.set(j * 2.6 - n * 1.3, rand() * 1.5, rand() * 2.5);
       g.add(s);
     }
-    g.position.set(-150 + rand() * 300, 55 + rand() * 20, -140 + rand() * 90);
+    // far north, outside the circle the message planes fly (sky.js), so they never fly through a cloud
+    g.position.set(-150 + rand() * 300, 55 + rand() * 20, -190 + rand() * 55);
     g.userData.speed = 1.2 + rand() * 1.5;
     scene.add(g);
     clouds.push(g);
@@ -1321,11 +1322,21 @@ $('drive-speed').addEventListener('click', () => { drive.speed = drive.speed ===
 
 /* Camera flights */
 let fly = null;
+let skyFollow = false; // camera flies along with a clicked banner plane
 function flyTo(pos, target, dur = 1.6) {
+  skyFollow = false;
   fly = { p0: camera.position.clone(), t0: controls.target.clone(), p1: pos.clone(), t1: target.clone(), t: 0, dur };
 }
 /* Sky message board (sky.js + server/src/clouds.js) */
-const sky = createSky({ scene, camera, renderer, flyTo: (p, t) => { exitDrive(); stopTour(); flyTo(p, t); } });
+const sky = createSky({ scene, camera, renderer, flyTo: (p, t) => { exitDrive(); stopTour(); flyTo(p, t); skyFollow = true; } });
+const yAxis = new THREE.Vector3(0, 1, 0);
+function followSky(dt) {
+  const a = sky.followAngle(dt);
+  if (a === null) { skyFollow = false; return; }
+  // turn camera and target around the centre of the flight circle, just like the plane
+  camera.position.sub(sky.center).applyAxisAngle(yAxis, a).add(sky.center);
+  controls.target.sub(sky.center).applyAxisAngle(yAxis, a).add(sky.center);
+}
 sky.load();
 setInterval(() => sky.load(), 60_000);
 
@@ -1381,7 +1392,7 @@ canvas.addEventListener('pointerup', (ev) => {
   const i = pick(ev);
   if (i !== null) { stopTour(); selectStop(i); }
 });
-controls.addEventListener('start', () => { fly = null; });
+controls.addEventListener('start', () => { fly = null; skyFollow = false; });
 
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -1478,6 +1489,7 @@ function animate() {
     if (fly.t >= 1) fly = null;
     controls.update();
   } else {
+    if (skyFollow) followSky(realDt);
     controls.update();
   }
 
