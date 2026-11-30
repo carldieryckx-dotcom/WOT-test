@@ -1,0 +1,60 @@
+// Filters on /jobs (jobs/filter.js), with the TESTDATA fixture.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import {
+  DEFAULT_FILTERS, cleanJobs, countByCategory, distinct, filterJobs, filtersToHash, parseFilters, sortJobs, townOptions,
+} from '../../jobs/filter.js';
+
+const data = JSON.parse(readFileSync(new URL('./fixtures/jobs-sample.json', import.meta.url), 'utf8'));
+const jobs = cleanJobs(data.jobs);
+const ids = (list) => list.map((j) => j.id);
+const f = (o) => ({ ...DEFAULT_FILTERS, ...o });
+
+test('cleanJobs drops items without title or http(s) URL', () => {
+  assert.equal(jobs.length, 8);
+  assert.deepEqual(cleanJobs([{ title: 'x', url: 'javascript:alert(1)' }, null, { url: 'https://a' }, { title: 'ok', url: 'https://a' }]).length, 1);
+  assert.deepEqual(cleanJobs(undefined), []);
+});
+
+test('filter on category, town, distance and regional', () => {
+  assert.equal(filterJobs(jobs, f({ cat: 'sales' })).length, 3);
+  assert.deepEqual(ids(filterJobs(jobs, f({ town: 'Waregem' }))), ['brand-pulpe-www-franchise-be']);
+  // 5 km: alleen Kortrijk (0 km) + de regionale franchise
+  assert.deepEqual(ids(filterJobs(jobs, f({ km: 5 }))).sort(), ['test-franchise-regionaal', 'vdab-75041825', 'vdab-75094280', 'vdab-75127757', 'vdab-75148986']);
+  assert.equal(filterJobs(jobs, f({ km: 5, regional: false })).length, 4);
+  assert.equal(filterJobs(jobs, f({ km: 0, regional: false })).length, 4); // 0.0 km telt mee
+  assert.equal(filterJobs(jobs, f({ cat: 'horeca-franchise', regional: false })).length, 1);
+});
+
+test('search, contract and source', () => {
+  assert.equal(filterJobs(jobs, f({ q: 'ACCOUNTMANAGER' })).length, 2);
+  assert.equal(filterJobs(jobs, f({ q: 'bright' })).length, 1);
+  assert.equal(filterJobs(jobs, f({ contract: 'Interim' })).length, 1);
+  assert.equal(filterJobs(jobs, f({ source: 'Franchise.be' })).length, 1);
+});
+
+test('sorting', () => {
+  const byDist = sortJobs(jobs, 'afstand');
+  assert.equal(byDist.at(-1).id, 'test-franchise-regionaal'); // zonder afstand achteraan
+  assert.equal(byDist[0].distance_km, 0);
+  assert.equal(sortJobs(jobs, 'nieuw')[0].id, 'test-sales-menen');
+  assert.equal(sortJobs(jobs, 'titel')[0].title, 'Administratief Bediende');
+});
+
+test('town options, distinct values and counts', () => {
+  const towns = townOptions(jobs);
+  assert.deepEqual(towns.map((t) => t.name), ['Kortrijk', 'Menen', 'Izegem', 'Waregem', 'West-Vlaanderen']);
+  assert.equal(towns[0].count, 4);
+  assert.equal(towns.at(-1).distance_km, null);
+  assert.deepEqual(distinct(jobs, 'source'), ['Franchise.be', 'Testbron', 'VDAB']);
+  assert.deepEqual(countByCategory(jobs), { administratie: 3, sales: 3, 'horeca-franchise': 2 });
+});
+
+test('filters survive a round trip through the URL hash', () => {
+  const want = f({ cat: 'sales', town: 'Sint-Eloois-Vijve', km: 7, regional: false, q: 'a&b', sort: 'nieuw' });
+  assert.deepEqual(parseFilters(filtersToHash(want)), want);
+  assert.equal(filtersToHash(DEFAULT_FILTERS), '');
+  assert.deepEqual(parseFilters('#cat=retail&km=99&sort=x'), DEFAULT_FILTERS); // ongeldig -> standaard, km begrensd
+  assert.equal(parseFilters('#km=-3').km, 0);
+});

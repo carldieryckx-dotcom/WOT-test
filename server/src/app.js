@@ -10,6 +10,7 @@
 //   GET    /api/auth-check        204 when signed in (for Caddy forward_auth on /marathon)
 //   GET    /api/finance           FINANCE_FILE + manual balances merged (Access login only, see FINANCE.md)
 //   POST   /api/finance/balances  manual balance(s) { account_id, date, amount } (Access login only)
+//   GET    /api/jobs              JOBS_FILE as-is (Access login only, see JOBS.md)
 
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -21,6 +22,7 @@ import { parseGpx } from './gpx.js';
 import { manualAccountIds, mergeManualBalances, validateBalances } from './finance.js';
 
 export const DEFAULT_FINANCE_FILE = '/var/lib/finance/site-finance.json';
+export const DEFAULT_JOBS_FILE = '/var/lib/jobs/jobs.json';
 export const MAX_GPX_BYTES = 10 * 1024 * 1024;
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_BULK = 1000;
@@ -149,6 +151,34 @@ export function createApp({ store, env = process.env }) {
     const list = validateBalances(body, manualAccountIds(data));
     const saved = store.putBalances(list);
     return c.json({ saved });
+  });
+
+  // Private job overview (JOBS.md). The file is written by the scraper outside the repo
+  // and re-read on every request; nothing is cached. It goes out byte for byte.
+  app.get('/api/jobs', async (c) => {
+    c.header('cache-control', 'private, no-store');
+    const file = env.JOBS_FILE || DEFAULT_JOBS_FILE;
+    let text;
+    try {
+      text = await readFile(file, 'utf8');
+    } catch (e) {
+      if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) {
+        return c.json({ error: 'Nog geen vacatures beschikbaar' }, 404);
+      }
+      console.error(`jobs: bestand niet leesbaar (${e?.code || 'onbekende fout'})`);
+      return c.json({ error: 'Vacatures konden niet gelezen worden' }, 500);
+    }
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+    if (!data || typeof data !== 'object' || !Array.isArray(data.jobs)) {
+      console.error('jobs: bestand is geen geldige JSON met jobs[]');
+      return c.json({ error: 'Vacaturebestand is ongeldig' }, 502);
+    }
+    return c.body(text, 200, { 'content-type': 'application/json; charset=utf-8' });
   });
 
   app.get('/api/me', (c) => {

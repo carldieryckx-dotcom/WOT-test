@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex,nofollow" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Vacatures rond Kortrijk</title>
+  <link rel="stylesheet" href="style.css?v=1" />
+</head>
+<body>
+  <header class="hero">
+    <div class="wrap hero-inner">
+      <div>
+        <p class="eyebrow" id="radius">Privé · binnen 20 km van Kortrijk</p>
+        <h1>Vacatures</h1>
+        <p class="sub" id="updated">Gegevens laden…</p>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div id="banner" class="banner" role="alert" hidden></div>
+
+    <div id="content" hidden>
+      <section class="kpis" id="kpis" aria-label="Aantal vacatures per categorie"></section>
+
+      <section class="card" aria-labelledby="list-title">
+        <div class="section-head">
+          <h2 id="list-title">Vacatures</h2>
+          <span class="muted" id="count" role="status" aria-live="polite"></span>
+        </div>
+        <form class="filters" id="filters">
+          <label>Categorie <select name="cat"></select></label>
+          <label>Gemeente <select name="town"></select></label>
+          <label class="range">Max. afstand <span class="muted" id="km-label">20 km</span>
+            <input name="km" type="range" min="0" max="20" step="1" value="20" aria-describedby="km-label" />
+          </label>
+          <label>Contract <select name="contract"></select></label>
+          <label>Bron <select name="source"></select></label>
+          <label>Sorteren
+            <select name="sort">
+              <option value="afstand">Dichtst bij</option>
+              <option value="nieuw">Nieuwste eerst</option>
+              <option value="titel">Titel (A–Z)</option>
+            </select>
+          </label>
+          <label class="grow">Zoeken <input name="q" type="search" placeholder="Titel of bedrijf" autocomplete="off" /></label>
+          <label class="check"><input name="regional" type="checkbox" checked /> Regionaal (zonder vaste plaats)</label>
+          <div class="reset"><button class="btn btn-ghost btn-small" id="reset" type="button">Wis filters</button></div>
+        </form>
+        <ul class="jobs" id="jobs"></ul>
+        <p class="empty" id="empty" hidden>Geen vacatures voor deze filters.</p>
+        <div class="more"><button class="btn btn-ghost btn-small" id="more" type="button" hidden>Meer tonen</button></div>
+      </section>
+
+      <aside class="footnotes" aria-label="Over deze gegevens">
+        <p>Over deze gegevens</p>
+        <ul>
+          <li id="method">Afstand hemelsbreed (haversine) vanaf het stadscentrum van Kortrijk.</li>
+          <li>Regionale franchise-opportuniteiten zonder vaste plaats hebben geen afstand.</li>
+          <li>Links openen de vacature bij de bron; deze pagina bewaart niets.</li>
+        </ul>
+        <details class="sources" id="sources-box" hidden>
+          <summary>Bronnen van de laatste scrape</summary>
+          <div class="table-wrap" id="sources"></div>
+        </details>
+      </aside>
+    </div>
+  </main>
+
+  <footer class="wrap foot">Privé · enkel zichtbaar voor jou</footer>
+
+  <script type="module" src="app.js?v=1"></script>
+</body>
+</html>

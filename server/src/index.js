@@ -5,6 +5,7 @@
 //   DRX_API_TOKEN                                   optional, for imports from the server itself
 //   PORT=8788  HOST=127.0.0.1  DATA_DIR=/var/lib/marathon  TIMEZONE=Europe/Brussels
 //   FINANCE_FILE=/var/lib/finance/site-finance.json  (read-only, for GET /api/finance)
+//   JOBS_FILE=/var/lib/jobs/jobs.json                (read-only, for GET /api/jobs)
 //   DEV_BYPASS_AUTH=1, SERVE_STATIC=1                only for local development (npm run dev)
 
 import { serve } from '@hono/node-server';
@@ -32,6 +33,8 @@ if (process.env.SERVE_STATIC === '1') {
   app.use('/marathon/*', serveStatic({ root }));
   app.get('/finance', (c) => c.redirect('/finance/'));
   app.use('/finance/*', serveStatic({ root }));
+  app.get('/jobs', (c) => c.redirect('/jobs/'));
+  app.use('/jobs/*', serveStatic({ root }));
   app.use('/fonts/*', serveStatic({ root }));
   console.warn(`Statische bestanden uit ${root} (SERVE_STATIC=1)`);
 }
