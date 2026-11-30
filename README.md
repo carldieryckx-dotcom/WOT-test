@@ -23,3 +23,7 @@ Based on the Marketingland concept by The Proper Marketing Club (2019).
 ## Marathonschema
 
 Privé trainingsschema op `/marathon` met een kleine Node-API in `server/` (handmatige invoer en GPX-upload): zie [MARATHON.md](MARATHON.md).
+
+## Prikbord in de lucht
+
+Bezoekers laten 24 uur een bericht achter in een wolk: zie [PRIKBORD.md](PRIKBORD.md).

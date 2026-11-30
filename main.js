@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Font } from 'three/addons/loaders/FontLoader.js';
 import { TTFLoader } from 'three/addons/loaders/TTFLoader.js';
+import { createSky } from './sky.js?v=7';
 import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
 
 // Labels are painted onto canvases, so wait (briefly) for the display font.
@@ -12,7 +13,7 @@ await Promise.race([
 
 // Typeface for the standing 3D letters: the same comic display face (Bangers) as the painted labels
 const letterFont = await new TTFLoader()
-  .loadAsync('fonts/Bangers-Regular.ttf?v=5')
+  .loadAsync('fonts/Bangers-Regular.ttf?v=6')
   .then((json) => new Font(json))
   .catch(() => null);
 
@@ -353,17 +354,94 @@ function roadDist(x, z) {
   return { d: Math.sqrt(best), p: bp };
 }
 const obstacles = [];
+// Gap kept between two placed things (people may stand close to each other and to umbrellas)
+const gapBetween = (a, b) => (a === 'person' || b === 'person' ? 0.15 : a === 'plant' || b === 'plant' ? 0.25 : 0.5);
+/* Everything that stands on an island goes through here: it is nudged until it is clear of the road,
+   the 3D letters and everything placed before it. */
 function clearSpot(x, z, r, margin = 0.7, name = '') {
-  const need = r + ROAD_HALF + margin;
-  for (let it = 0; it < 60; it++) {
+  const x0 = x, z0 = z;
+  const solids = () => obstacles.concat(typeof letterSpots === 'undefined' ? [] : letterSpots.map((l) => ({ ...l, name: 'letter' })));
+  for (let it = 0; it < 120; it++) {
+    let moved = false;
     const { d, p } = roadDist(x, z);
-    if (d >= need) break;
-    const dx = x - p.x, dz = z - p.z, l = Math.hypot(dx, dz) || 1;
-    x += (dx / l) * (need - d + 0.1);
-    z += (dz / l) * (need - d + 0.1);
+    const need = r + ROAD_HALF + margin;
+    if (d < need) {
+      const dx = x - p.x, dz = z - p.z, l = Math.hypot(dx, dz) || 1;
+      x += (dx / l) * (need - d + 0.1);
+      z += (dz / l) * (need - d + 0.1);
+      moved = true;
+    }
+    for (const o of solids()) {
+      const gap = r + o.r + gapBetween(name, o.name);
+      let dx = x - o.x, dz = z - o.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist >= gap) continue;
+      if (dist < 1e-3) { dx = 1; dz = 0.3; }
+      const l = Math.hypot(dx, dz);
+      x += (dx / l) * (gap - dist + 0.05);
+      z += (dz / l) * (gap - dist + 0.05);
+      moved = true;
+    }
+    if (!moved) break;
+  }
+  if (!fits(x, z, r, name, margin)) {
+    // Pushed into the sea or still touching something: search outwards from the intended spot instead
+    const spot = nearestFree(x0, z0, r, name, margin);
+    if (spot) [x, z] = spot;
   }
   obstacles.push({ x, z, r, name });
   return [x, z];
+}
+function onIsland(x, z, r) {
+  const y = groundHit(x, z);
+  if (y === null) return false;
+  for (let k = 0; k < 8; k++) {
+    const a = (k / 8) * Math.PI * 2;
+    const yk = groundHit(x + Math.cos(a) * r * 0.85, z + Math.sin(a) * r * 0.85);
+    if (yk === null || Math.abs(yk - y) > 0.3) return false; // keep off island edges and terrace steps
+  }
+  return true;
+}
+function fits(x, z, r, name, margin) {
+  if (!onIsland(x, z, Math.max(r, 0.6))) return false;
+  if (roadDist(x, z).d < r + ROAD_HALF + margin - 0.01) return false;
+  const all = obstacles.concat(typeof letterSpots === 'undefined' ? [] : letterSpots);
+  return all.every((o) => Math.hypot(x - o.x, z - o.z) >= r + o.r + gapBetween(name, o.name) - 0.01);
+}
+/** Place a shape made of several circles ([dx, dz, r] relative to its centre) at the nearest free spot. */
+function placeShape(x0, z0, parts, name, margin = 0.4) {
+  const ok = (x, z) => parts.every(([dx, dz, r]) => fits(x + dx, z + dz, r, name, margin));
+  let spot = ok(x0, z0) ? [x0, z0] : null;
+  for (let ring = 1; !spot && ring <= 50; ring++) {
+    const rad = ring * 0.5;
+    const n = Math.max(8, Math.round(rad * 6));
+    for (let k = 0; k < n && !spot; k++) {
+      const a = (k / n) * Math.PI * 2;
+      if (ok(x0 + Math.cos(a) * rad, z0 + Math.sin(a) * rad)) spot = [x0 + Math.cos(a) * rad, z0 + Math.sin(a) * rad];
+    }
+  }
+  if (!spot) { console.warn('no free spot for', name, x0, z0); spot = [x0, z0]; }
+  parts.forEach(([dx, dz, r]) => obstacles.push({ x: spot[0] + dx, z: spot[1] + dz, r, name }));
+  return spot;
+}
+function nearestFree(x0, z0, r, name, margin) {
+  for (let ring = 1; ring <= 40; ring++) {
+    const rad = ring * 0.6;
+    const n = Math.max(8, Math.round(rad * 6));
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2;
+      const x = x0 + Math.cos(a) * rad, z = z0 + Math.sin(a) * rad;
+      if (fits(x, z, r, name, margin)) return [x, z];
+    }
+  }
+  console.warn('no free spot for', name, x0, z0);
+  return null;
+}
+/** True when a thing of radius r fits at (x, z) without touching anything already placed. */
+function isFree(x, z, r, name = 'plant') {
+  if (roadDist(x, z).d < r + ROAD_HALF + 0.3) return false;
+  const all = obstacles.concat(typeof letterSpots === 'undefined' ? [] : letterSpots);
+  return all.every((o) => Math.hypot(x - o.x, z - o.z) >= r + o.r + gapBetween(name, o.name));
 }
 
 /* ------------------------------------------------------------------ *
@@ -427,7 +505,7 @@ function hollywood(text, cx, cz, { width, maxHeight = 3, rotY = 0, color = LETTE
           group.add(post);
         }
       }
-      letterSpots.push({ x: wp.x, z: wp.z, r: a / 2, text, drop: water ? 0 : Math.abs(groundY(wp.x, wp.z) - groundY(cx, cz)) });
+      letterSpots.push({ x: wp.x, z: wp.z, r: Math.max(a / 2, size * 0.35), text, name: 'letter', drop: water ? 0 : Math.abs(groundY(wp.x, wp.z) - groundY(cx, cz)) });
     }
     x += a + gap * size;
   }
@@ -548,15 +626,20 @@ function roundTower(x, z, { r = 2.5, h = 7, color = '#9c9cb8' } = {}) {
 }
 
 const postMat = new THREE.MeshStandardMaterial({ color: '#6b6f75', metalness: 0.4, roughness: 0.5 });
-function sign(text, x, z, { width = 5, rotY = 0, height = 2.2 } = {}) {
-  [x, z] = clearSpot(x, z, width * 0.4, 0.3, 'sign');
+const signs = [];
+function sign(text, x, z, { width = 5, rotY = 0, height = 2.6 } = {}) {
+  width *= 1.35; // big enough to read from the overview
+  // Footprint: a thin panel facing the viewer, approximated by three small circles along its width
+  const pr = width * 0.15;
+  [x, z] = placeShape(x, z, [[-width * 0.36, 0, pr], [0, 0, pr], [width * 0.36, 0, pr]], 'sign', 0.3);
   const y0 = groundY(x, z);
-  const { tex, aspect } = textCanvas(text, { size: 90, color: '#ffffff', bg: '#16704a', border: '#ffffff', padX: 34, padY: 22, radius: 18 });
+  const { tex, aspect } = textCanvas(text, { size: 120, color: '#ffffff', bg: '#16704a', border: '#ffffff', padX: 40, padY: 26, radius: 22 });
   const h = width / aspect;
   const g = new THREE.Group();
   const front = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6 });
   const back = new THREE.MeshStandardMaterial({ color: '#16704a' });
-  const panel = shadowed(new THREE.Mesh(new THREE.BoxGeometry(width, h, 0.18), [back, back, back, back, front, back]));
+  // Text on both faces (Box UVs keep it unmirrored from behind), so it reads from every side
+  const panel = shadowed(new THREE.Mesh(new THREE.BoxGeometry(width, h, 0.18), [back, back, back, back, front, front]));
   panel.position.y = height + h / 2;
   g.add(panel);
   for (const sx of [-width * 0.35, width * 0.35]) {
@@ -567,6 +650,7 @@ function sign(text, x, z, { width = 5, rotY = 0, height = 2.2 } = {}) {
   g.position.set(x, y0, z);
   g.rotation.y = rotY;
   scene.add(g);
+  signs.push(g);
   return g;
 }
 
@@ -574,7 +658,13 @@ const leafMat = new THREE.MeshStandardMaterial({ color: '#2f7d2a', roughness: 0.
 const darkLeafMat = new THREE.MeshStandardMaterial({ color: '#1f5a1f', roughness: 0.9 });
 const trunkMat = new THREE.MeshStandardMaterial({ color: '#6e4a26' });
 function pine(x, z, s = 1, dark = false) {
-  [x, z] = clearSpot(x, z, 0.8 * s, 0.3, 'plant');
+  if (dark) {
+    // Forest trees: only plant where there is room, never push them off the hill
+    if (!isFree(x, z, 0.75 * s)) return;
+    obstacles.push({ x, z, r: 0.75 * s, name: 'plant' });
+  } else {
+    [x, z] = clearSpot(x, z, 0.8 * s, 0.3, 'plant');
+  }
   const y0 = groundY(x, z);
   const g = new THREE.Group();
   const trunk = shadowed(new THREE.Mesh(new THREE.CylinderGeometry(0.12 * s, 0.16 * s, 0.8 * s, 6), trunkMat));
@@ -625,7 +715,7 @@ function palm(x, z, s = 1, lean = 0.2) {
 
 /* --- Diagnosis --- */
 // Forest on the Market Orientation hill
-for (let i = 0; i < 26; i++) {
+for (let i = 0; i < 60; i++) {
   const a = rand() * Math.PI * 2, r = Math.sqrt(rand());
   const x = -8 + Math.cos(a) * 8.5 * r, z = -60.5 + Math.sin(a) * 4.5 * r;
   if (z > -57.5) continue; // keep the letters on the hill clear
@@ -771,7 +861,7 @@ const ferris = new THREE.Group();
 }
 let coasterCurve;
 {
-  const [cx, cz] = clearSpot(27, 33, 8.2, 0.6, 'coaster');
+  const [cx, cz] = placeShape(26, 34, [[-5.5, 0, 3.6], [-1, 0, 4], [3.5, 0, 3.6]], 'coaster', 0.5);
   const y0 = groundY(cx, cz);
   const pts = [
     [-6, 1.5, -2], [-2, 3, -4], [3, 6, -3], [6, 4, 0], [5, 1.5, 3], [1, 2.5, 4],
@@ -838,7 +928,8 @@ const windsurfer = new THREE.Group();
 {
   const board = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.12, 2.4), new THREE.MeshStandardMaterial({ color: '#ffffff' }));
   const sail = new THREE.Mesh(new THREE.ConeGeometry(1.2, 3, 3), new THREE.MeshStandardMaterial({ color: '#e74c3c', side: THREE.DoubleSide }));
-  sail.scale.z = 0.12;
+  sail.scale.x = 0.12;
+  sail.rotation.z = 0.2;
   sail.position.y = 1.8;
   windsurfer.add(board, shadowed(sail));
   scene.add(windsurfer);
@@ -1026,12 +1117,27 @@ const clouds = [];
 
 const sharks = [];
 {
-  const finMat = new THREE.MeshStandardMaterial({ color: '#59697a', flatShading: true });
-  [[-6, 9, 4.5], [48, 4, 5], [-58, -22, 6], [52, -38, 5]].forEach(([x, z, r], i) => {
-    const fin = new THREE.Mesh(new THREE.ConeGeometry(0.7, 1.6, 3), finMat);
-    fin.scale.z = 0.35;
-    scene.add(fin);
-    sharks.push({ fin, x, z, r, phase: i * 1.7, speed: 0.35 + i * 0.05 });
+  const finMat = new THREE.MeshStandardMaterial({ color: '#4f5f70', roughness: 0.6 });
+  // Dorsal fin drawn with its nose at +x: curved leading edge, swept-back tip, straight trailing edge
+  const shape = new THREE.Shape();
+  shape.moveTo(0.95, 0);
+  shape.quadraticCurveTo(0.15, 0.55, -0.6, 1.55);
+  shape.quadraticCurveTo(-0.5, 0.7, -0.8, 0);
+  shape.lineTo(0.95, 0);
+  const finGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.14, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 2 });
+  finGeo.translate(0, 0, -0.07);
+  const wakeGeo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0.9, 0, 0), new THREE.Vector3(-3.2, 0, 0.9), new THREE.Vector3(-3.2, 0, -0.9),
+  ]);
+  const wakeMat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false });
+  [[-4, 10, 4], [50, 4, 5], [-60, -20, 6], [54, -36, 5]].forEach(([x, z, r], i) => {
+    const g = new THREE.Group();
+    g.add(shadowed(new THREE.Mesh(finGeo, finMat), true, false));
+    const wake = new THREE.Mesh(wakeGeo, wakeMat);
+    wake.position.y = 0.05;
+    g.add(wake);
+    scene.add(g);
+    sharks.push({ fin: g, x, z, r, phase: i * 1.7, speed: (0.3 + i * 0.05) * (i % 2 ? -1 : 1) });
   });
 }
 
@@ -1052,7 +1158,7 @@ function banner(text, x, z, height, color) {
 }
 banner('Proper marketers start here', -8, -60, 17, '#1f8a4c');
 banner('Most marketers start here', 38, 30, 31, '#d9772b');
-banner('Many businesses start here', -14, 58, 12, '#c0392b');
+banner('Many businesses start here', -14, 58, 20, '#c0392b');
 
 const pins = [];
 STOPS.forEach((s, i) => {
@@ -1218,17 +1324,29 @@ let fly = null;
 function flyTo(pos, target, dur = 1.6) {
   fly = { p0: camera.position.clone(), t0: controls.target.clone(), p1: pos.clone(), t1: target.clone(), t: 0, dur };
 }
+/* Sky message board (sky.js + server/src/clouds.js) */
+const sky = createSky({ scene, camera, renderer, flyTo: (p, t) => { exitDrive(); stopTour(); flyTo(p, t); } });
+sky.load();
+setInterval(() => sky.load(), 60_000);
+
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
 /* Picking */
 const pointer = new THREE.Vector2();
 const tooltip = $('tooltip');
 let downAt = null;
-function pick(ev) {
+function setRay(ev) {
   const r = canvas.getBoundingClientRect();
   pointer.x = ((ev.clientX - r.left) / r.width) * 2 - 1;
   pointer.y = -((ev.clientY - r.top) / r.height) * 2 + 1;
   raycaster.setFromCamera(pointer, camera);
+}
+function pickCloud(ev) {
+  setRay(ev);
+  return sky.pick(raycaster);
+}
+function pick(ev) {
+  setRay(ev);
   const pinHit = raycaster.intersectObjects(pins, false)[0];
   if (pinHit) return pinHit.object.userData.stop;
   const hit = raycaster.intersectObjects(islandMeshes, false)[0];
@@ -1242,10 +1360,11 @@ function pick(ev) {
 }
 canvas.addEventListener('pointermove', (ev) => {
   if (drive.on || ev.buttons) { tooltip.hidden = true; return; }
-  const i = pick(ev);
-  if (i === null) { tooltip.hidden = true; canvas.style.cursor = ''; return; }
+  const cloud = pickCloud(ev);
+  const i = cloud ? null : pick(ev);
+  if (!cloud && i === null) { tooltip.hidden = true; canvas.style.cursor = ''; return; }
   tooltip.hidden = false;
-  tooltip.textContent = `${i + 1}. ${STOPS[i].name}`;
+  tooltip.textContent = cloud ? `${cloud.data.name}: ${cloud.data.message}` : `${i + 1}. ${STOPS[i].name}`;
   tooltip.style.left = ev.clientX + 'px';
   tooltip.style.top = ev.clientY + 'px';
   canvas.style.cursor = 'pointer';
@@ -1257,6 +1376,8 @@ canvas.addEventListener('pointerup', (ev) => {
   const moved = Math.hypot(ev.clientX - downAt[0], ev.clientY - downAt[1]);
   downAt = null;
   if (moved > 6) return;
+  const cloud = pickCloud(ev);
+  if (cloud) { sky.focus(cloud); return; }
   const i = pick(ev);
   if (i !== null) { stopTour(); selectStop(i); }
 });
@@ -1309,14 +1430,17 @@ function animate() {
   coasterCar.position.copy(coasterCurve.getPointAt(cu));
   coasterCar.lookAt(tmpV.copy(coasterCurve.getPointAt((cu + 0.005) % 1)));
 
+  sky.update(t, realDt);
   clouds.forEach((c) => { c.position.x += c.userData.speed * dt; if (c.position.x > 170) c.position.x = -170; });
   sharks.forEach((s) => {
     const a = t * s.speed + s.phase;
-    s.fin.position.set(s.x + Math.cos(a) * s.r, 0.5 + Math.sin(t * 3 + s.phase) * 0.08, s.z + Math.sin(a) * s.r);
-    s.fin.rotation.y = -a;
+    s.fin.position.set(s.x + Math.cos(a) * s.r, -0.15 + Math.sin(t * 3 + s.phase) * 0.06, s.z + Math.sin(a) * s.r);
+    // velocity of a point on the circle; the fin's nose (+x) points along it
+    const vx = -Math.sin(a) * Math.sign(s.speed), vz = Math.cos(a) * Math.sign(s.speed);
+    s.fin.rotation.y = Math.atan2(-vz, vx);
   });
   windsurfer.position.set(-40 + Math.sin(t * 0.15) * 8, 0.1 + Math.sin(t * 2) * 0.05, 58 + Math.cos(t * 0.15) * 3);
-  windsurfer.rotation.y = Math.cos(t * 0.15) > 0 ? 0.6 : -2.5;
+  windsurfer.rotation.y = Math.atan2(Math.cos(t * 0.15) * 1.2, -Math.sin(t * 0.15) * 0.45); // board nose (+z) along its course
   windsurfer.rotation.z = Math.sin(t * 1.5) * 0.05;
   beachPeople.forEach((p) => { p.position.y = p.userData.base + Math.max(0, Math.sin(t * 3 + p.userData.phase)) * 0.25; });
   banners.forEach((b, i) => { b.position.y = b.userData.base + Math.sin(t * 1.5 + i) * 0.5; });
@@ -1363,6 +1487,16 @@ function animate() {
 
 // Layout self-check: warn (console only) if anything ended up on the road or in the sea
 obstacles.forEach((o) => { if (groundHit(o.x, o.z) === null) console.warn('off-island', o.name, o.x.toFixed(1), o.z.toFixed(1)); });
+obstacles.forEach((a, i) => obstacles.slice(i + 1).forEach((b) => {
+  if (a.name === b.name && (a.name === 'person' || a.name === 'coaster')) return; // parts of one ride / a crowd
+  if (Math.hypot(a.x - b.x, a.z - b.z) < a.r + b.r) console.warn('overlap', a.name, b.name, a.x.toFixed(1), a.z.toFixed(1), b.x.toFixed(1), b.z.toFixed(1));
+}));
+sharks.forEach((s) => {
+  for (let k = 0; k < 24; k++) {
+    const a = (k / 24) * Math.PI * 2;
+    if (groundHit(s.x + Math.cos(a) * (s.r + 1.5), s.z + Math.sin(a) * (s.r + 1.5)) !== null) { console.warn('shark near land', s.x, s.z); break; }
+  }
+});
 letterSpots.forEach((l) => {
   if (l.drop > 0.4) console.warn('letter off the edge', l.text, l.x.toFixed(1), l.z.toFixed(1));
   if (roadDist(l.x, l.z).d < l.r + ROAD_HALF + 0.2) console.warn('letter on road', l.text, l.x.toFixed(1), l.z.toFixed(1));
@@ -1372,3 +1506,62 @@ letterSpots.forEach((l) => {
 animate();
 $('loader').classList.add('done');
 flyTo(OVERVIEW.pos, OVERVIEW.target, 2.8);
+
+/* ------------------------------------------------------------------ *
+ *  "Write in the sky" dialog
+ * ------------------------------------------------------------------ */
+{
+  const dlg = $('sky-dialog');
+  const form = $('sky-form');
+  const status = $('sky-status');
+  const count = $('sky-count');
+  const send = $('sky-send');
+  const MAX = 180;
+  let pending = null; // challenge being solved in the background
+  const chars = (s) => [...s.trim()].length;
+  const prepare = () => {
+    pending = sky.challenge();
+    pending.catch(() => {});
+  };
+  const refresh = () => {
+    const n = chars(form.message.value);
+    count.textContent = `${n}/${MAX}`;
+    count.classList.toggle('over', n > MAX);
+    send.disabled = !form.name.value.trim() || n === 0 || n > MAX;
+  };
+  form.addEventListener('input', refresh);
+  $('btn-sky').addEventListener('click', async () => {
+    status.textContent = '';
+    status.className = 'sky-status';
+    refresh();
+    dlg.showModal();
+    if (sky.available === false && !(await sky.load())) {
+      status.textContent = 'The message board is not available on this copy of the site.';
+      send.disabled = true;
+      return;
+    }
+    prepare();
+    sky.overview();
+  });
+  $('sky-cancel').addEventListener('click', () => dlg.close());
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    send.disabled = true;
+    status.className = 'sky-status';
+    status.textContent = 'Sending…';
+    try {
+      const ch = await (pending || (prepare(), pending));
+      const wait = ch.readyAt - performance.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      const item = await sky.post({ name: form.name.value, message: form.message.value, website: form.website.value }, ch);
+      form.message.value = '';
+      dlg.close();
+      if (item) sky.focus(item);
+    } catch (err) {
+      status.className = 'sky-status error';
+      status.textContent = err.message;
+      prepare(); // a fresh token for the next try
+      refresh();
+    }
+  });
+}
