@@ -8,13 +8,13 @@
 //   --csv        CSV output (default: same folder as --out, jobs.csv)
 //   --no-verify  skip the existence check per vacancy (VDAB detail API, HTTP 200 for the rest)
 //   --max-pages  max. result pages per VDAB search term (default 20, 100 results per page)
-//   --delay      pause between requests in ms (default 250)
+//   --delay      pause before every request in ms (default 500)
 //   --dry-run    print counts and the sources report, write nothing
 //
 // Optional env: VDAB_KEY_MONITOR overrides the public frontend header constant; without it the
 // value is read from the live VDAB bundle on every run.
 //
-// robots.txt is checked for every host and path; forbidden or unreachable sources are skipped
+// robots.txt is checked for every host and path, also for every redirect hop; forbidden or unreachable sources are skipped
 // and listed in `sources` of the output, never forced.
 
 import { mkdir, rename, writeFile } from 'node:fs/promises';
@@ -30,10 +30,11 @@ const DEFAULT_OUT = '/var/lib/jobs/jobs.json';
 const USER_AGENT = 'Mozilla/5.0 (compatible; jobs-overzicht/1.0; private, non-commercial)';
 const ROBOTS_AGENT = 'jobs-overzicht';
 const STALE_PAGES = 2;
+const CONCURRENCY = 2; // max. parallel requests per source (existence checks)
 const FORBIDDEN_DIRS = new Set(['build', 'dist', 'out', '.cache']);
 
 function parseArgs(argv) {
-  const opts = { out: process.env.JOBS_FILE || DEFAULT_OUT, csv: undefined, verify: true, maxPages: 20, delay: 250, dryRun: false };
+  const opts = { out: process.env.JOBS_FILE || DEFAULT_OUT, csv: undefined, verify: true, maxPages: 20, delay: 500, dryRun: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -83,10 +84,34 @@ async function robotsFor(origin) {
 
 class Blocked extends Error {}
 
+const MAX_REDIRECTS = 5;
+
+// Redirects are followed by hand so every hop (Location) is checked against robots.txt too.
 async function http(url, { method = 'GET', headers = {}, body, delay = 0, retries = 2 } = {}) {
-  const u = new URL(url);
-  const robots = await robotsFor(u.origin);
-  if (!isAllowed(robots.rules, u.pathname + u.search)) throw new Blocked(robots.note || `robots.txt verbiedt ${u.pathname}`);
+  let target = new URL(url);
+  for (let hop = 0; ; hop++) {
+    const robots = await robotsFor(target.origin);
+    if (!isAllowed(robots.rules, target.pathname + target.search)) throw new Blocked(robots.note || `robots.txt verbiedt ${target.pathname}`);
+    const res = await fetchOnce(target.href, { method, headers, body, delay, retries });
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+    if (!location) return res;
+    await res.body?.cancel();
+    if (hop >= MAX_REDIRECTS) throw new Error(`Te veel redirects (${url})`);
+    const next = new URL(location, target);
+    if (next.protocol !== 'https:' && next.protocol !== 'http:') throw new Error(`Redirect naar ${next.protocol} geweigerd`);
+    // 301/302/303 turn a POST into a GET without body (like browsers); 307/308 keep method and body.
+    if (![307, 308].includes(res.status) && method !== 'GET' && method !== 'HEAD') {
+      method = 'GET';
+      body = undefined;
+      headers = Object.fromEntries(Object.entries(headers).filter(([k]) => k.toLowerCase() !== 'content-type'));
+    }
+    // Never pass source-specific headers (e.g. vej-key-monitor) on to another host.
+    if (next.origin !== target.origin) headers = {};
+    target = next;
+  }
+}
+
+async function fetchOnce(url, { method, headers, body, delay, retries }) {
   for (let attempt = 0; ; attempt++) {
     if (delay) await sleep(delay);
     try {
@@ -94,10 +119,13 @@ async function http(url, { method = 'GET', headers = {}, body, delay = 0, retrie
         method,
         headers: { 'user-agent': USER_AGENT, accept: 'application/json, text/html;q=0.9, */*;q=0.5', ...headers },
         body: body === undefined ? undefined : JSON.stringify(body),
-        redirect: 'follow',
+        redirect: 'manual',
         signal: AbortSignal.timeout(30000),
       });
-      if (res.status >= 500 && attempt < retries) continue;
+      if (res.status >= 500 && attempt < retries) {
+        await res.body?.cancel();
+        continue;
+      }
       return res;
     } catch (e) {
       if (attempt >= retries) throw e;
@@ -179,7 +207,7 @@ async function scrapeVdab(opts, scrapedAt) {
   if (opts.verify) {
     let closed = 0;
     let unverified = 0;
-    const keep = await mapLimit(list, 4, async (job) => {
+    const keep = await mapLimit(list, CONCURRENCY, async (job) => {
       const id = job.id.replace(/^vdab-/, '');
       try {
         const res = await http(`${VDAB.base}${VDAB.detailPath(id)}`, { headers: { 'vej-key-monitor': key }, delay: opts.delay });
@@ -237,7 +265,7 @@ async function scrapeFranchiseBe(opts, scrapedAt) {
   }
   let list = found;
   if (opts.verify) {
-    const ok = await mapLimit(list, 3, (j) => urlOk(j.url, opts));
+    const ok = await mapLimit(list, CONCURRENCY, (j) => urlOk(j.url, opts));
     report.verify = { method: 'HTTP 200', failed: ok.filter((x) => !x).length };
     list = list.filter((_, i) => ok[i]);
   }
