@@ -1,0 +1,97 @@
+name: Notify Grokbot
+
+# Grokbot (DRX) only starts on a webhook notification; GitHub activity does not reach him by itself.
+# This workflow sends that webhook automatically, so no Claude (session or workflow) has to relay it:
+#   - a pull request is opened, reopened, marked ready for review, or gets new commits
+#   - an issue is opened
+#   - a comment (issue or PR) mentions Grokbot or DRX (case-insensitive), except comments that start
+#     with "DRX:" — Grokbot starts all of his own comments that way, so he never wakes himself
+# Needs the repository secret DRX_WEBHOOK_SECRET (Settings → Secrets and variables → Actions).
+# Without it the job only logs a notice and succeeds.
+
+"on":
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  # One notification per PR or issue at a time; a newer event replaces a pending one.
+  group: notify-grokbot-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: |
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      github.event_name == 'issues' ||
+      (github.event_name == 'issue_comment'
+        && !startsWith(github.event.comment.body, 'DRX:')
+        && (contains(github.event.comment.body, 'Grokbot') || contains(github.event.comment.body, 'DRX')))
+    steps:
+      - name: Wait briefly (bundle quick successive pushes)
+        if: github.event_name == 'pull_request' && github.event.action == 'synchronize'
+        run: sleep 90
+
+      - name: Send webhook to Grokbot
+        env:
+          DRX_WEBHOOK_SECRET: ${{ secrets.DRX_WEBHOOK_SECRET }}
+          WEBHOOK_URL: https://api2.cursor.sh/automations/webhook/6d269752-abea-5e18-ac09-ed207e9bc4b0
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          # Untrusted text only via environment variables, never interpolated into the script.
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          IS_PR_COMMENT: ${{ github.event.issue.pull_request != null }}
+          COMMENT_URL: ${{ github.event.comment.html_url }}
+          COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DRX_WEBHOOK_SECRET:-}" ]; then
+            echo "::notice::DRX_WEBHOOK_SECRET is not set; no webhook sent."
+            exit 0
+          fi
+          short() { printf '%s' "$1" | tr '\n' ' ' | cut -c1-"$2"; }
+          case "$EVENT" in
+            pull_request)
+              url="$PR_URL"
+              case "$ACTION" in
+                synchronize) what="PR #$PR_NUMBER heeft nieuwe commits" ;;
+                ready_for_review) what="PR #$PR_NUMBER is klaar voor review" ;;
+                reopened) what="PR #$PR_NUMBER is heropend" ;;
+                *) what="Nieuwe PR #$PR_NUMBER" ;;
+              esac
+              summary="[GitHub] $what (door $PR_AUTHOR): $(short "$PR_TITLE" 200). Graag review op de PR met 'DRX: goedgekeurd' of 'DRX: teruggestuurd', zonder at-claude. Wat de PR van Grokbot nodig heeft, staat in de beschrijving."
+              ;;
+            issues)
+              url="$ISSUE_URL"
+              summary="[GitHub] Nieuw issue #$ISSUE_NUMBER (door $ISSUE_AUTHOR): $(short "$ISSUE_TITLE" 200). Ter info; antwoord op GitHub als er iets van Grokbot nodig is."
+              ;;
+            issue_comment)
+              url="$COMMENT_URL"
+              kind="issue"; [ "$IS_PR_COMMENT" = "true" ] && kind="PR"
+              summary="[GitHub] Nieuwe comment voor Grokbot op $kind #$ISSUE_NUMBER (door $COMMENT_AUTHOR): $(short "$COMMENT_BODY" 600)"
+              ;;
+            *) echo "Unexpected event $EVENT"; exit 0 ;;
+          esac
+          payload=$(jq -n --arg u "$url" --arg s "$summary" '{notion_url:$u, samenvatting:$s}')
+          code=$(printf '%s' "$payload" | curl -sS -o response.json -w '%{http_code}' -X POST "$WEBHOOK_URL" \
+            -H "Authorization: Bearer $DRX_WEBHOOK_SECRET" -H "Content-Type: application/json" --data-binary @-)
+          echo "Webhook HTTP $code: $(cat response.json)"
+          if [ "$code" != "200" ]; then
+            echo "::error::Webhook to Grokbot failed with HTTP $code"
+            exit 1
+          fi
