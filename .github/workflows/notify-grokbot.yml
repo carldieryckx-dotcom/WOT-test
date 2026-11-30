@@ -6,6 +6,9 @@ name: Notify Grokbot
 #   - an issue is opened
 #   - a comment (issue or PR) mentions Grokbot or DRX (case-insensitive), except comments that start
 #     with "DRX:" — Grokbot starts all of his own comments that way, so he never wakes himself
+# Only trusted authors can wake Grokbot: the repository is public, so issues and comments count only
+# from the owner, members, collaborators or the Claude GitHub App (claude[bot]), and pull requests only
+# from branches in this repository (fork PRs never get the secret anyway).
 # Needs the repository secret DRX_WEBHOOK_SECRET (Settings → Secrets and variables → Actions).
 # Without it the job only logs a notice and succeeds.
 
@@ -29,9 +32,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: |
-      (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
-      github.event_name == 'issues' ||
+      (github.event_name == 'pull_request'
+        && !github.event.pull_request.draft
+        && github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'issues'
+        && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association)
+            || github.event.issue.user.login == 'claude[bot]')) ||
       (github.event_name == 'issue_comment'
+        && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+            || github.event.comment.user.login == 'claude[bot]')
         && !startsWith(github.event.comment.body, 'DRX:')
         && (contains(github.event.comment.body, 'Grokbot') || contains(github.event.comment.body, 'DRX')))
     steps:
@@ -88,9 +97,10 @@ jobs:
             *) echo "Unexpected event $EVENT"; exit 0 ;;
           esac
           payload=$(jq -n --arg u "$url" --arg s "$summary" '{notion_url:$u, samenvatting:$s}')
-          code=$(printf '%s' "$payload" | curl -sS -o response.json -w '%{http_code}' -X POST "$WEBHOOK_URL" \
+          # The response body is never logged (public repository): only the HTTP status.
+          code=$(printf '%s' "$payload" | curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X POST "$WEBHOOK_URL" \
             -H "Authorization: Bearer $DRX_WEBHOOK_SECRET" -H "Content-Type: application/json" --data-binary @-)
-          echo "Webhook HTTP $code: $(cat response.json)"
+          echo "Webhook HTTP $code"
           if [ "$code" != "200" ]; then
             echo "::error::Webhook to Grokbot failed with HTTP $code"
             exit 1
