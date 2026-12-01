@@ -17,7 +17,7 @@ export function cleanJobs(list) {
   return list.filter((j) => j && typeof j === 'object' && j.title && /^https?:\/\//i.test(String(j.url || '')));
 }
 
-export const DEFAULT_FILTERS = Object.freeze({ cat: '', town: '', km: MAX_KM, regional: true, q: '', contract: '', source: '', sort: 'afstand' });
+export const DEFAULT_FILTERS = Object.freeze({ cat: '', town: '', km: MAX_KM, regional: true, toerisme: false, q: '', contract: '', source: '', sort: 'afstand' });
 
 /** Filters uit een hash/querystring ("#cat=sales&km=10"), met standaardwaarden en grenzen. */
 export function parseFilters(str) {
@@ -30,6 +30,7 @@ export function parseFilters(str) {
     if (Number.isFinite(km)) f.km = Math.min(MAX_KM, Math.max(0, km));
   }
   if (p.has('regional')) f.regional = p.get('regional') !== '0';
+  if (p.has('toerisme')) f.toerisme = p.get('toerisme') === '1';
   if (p.has('q')) f.q = p.get('q');
   if (p.has('contract')) f.contract = p.get('contract');
   if (p.has('source')) f.source = p.get('source');
@@ -53,6 +54,7 @@ export function filtersToHash(f) {
  * Past de filters toe.
  * - cat: exacte categorie; town: exacte gemeente (location)
  * - km: maximale afstand; jobs zonder afstand (regionaal) alleen als `regional` aan staat
+ * - toerisme: alleen jobs met `toerisme: true` (gevraagde ervaring in toerisme)
  * - q: zoekt in titel en bedrijf (accentongevoelig); contract en source: exact
  */
 export function filterJobs(jobs, f = DEFAULT_FILTERS) {
@@ -64,6 +66,7 @@ export function filterJobs(jobs, f = DEFAULT_FILTERS) {
     if (isNum(j.distance_km)) {
       if (j.distance_km > km) return false;
     } else if (!f.regional) return false;
+    if (f.toerisme && j.toerisme !== true) return false;
     if (f.contract && (j.contract_type || '') !== f.contract) return false;
     if (f.source && j.source !== f.source) return false;
     if (q && !norm(`${j.title} ${j.company}`).includes(q)) return false;
@@ -110,4 +113,9 @@ export function countByCategory(jobs) {
   const out = Object.fromEntries(Object.keys(CATEGORY_LABELS).map((c) => [c, 0]));
   for (const j of jobs) if (j.category in out) out[j.category]++;
   return out;
+}
+
+/** Aantal jobs met gevraagde ervaring in toerisme. */
+export function countTourism(jobs) {
+  return jobs.filter((j) => j.toerisme === true).length;
 }

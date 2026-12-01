@@ -130,6 +130,9 @@ main { padding-top: 16px; padding-bottom: 24px; }
 .tag.cat-administratie { background: color-mix(in srgb, var(--s-income) 16%, transparent); color: var(--s-income); }
 .tag.cat-sales { background: color-mix(in srgb, var(--s-spending) 16%, transparent); color: var(--s-spending); }
 .tag.cat-horeca-franchise { background: color-mix(in srgb, var(--s-4) 18%, transparent); color: var(--s-4); }
+.tag.toerisme { background: color-mix(in srgb, var(--s-income) 22%, transparent); color: var(--ink); border: 1px solid color-mix(in srgb, var(--s-income) 45%, transparent); }
+.job-why { margin-top: 4px; font-size: 12.5px; color: var(--ink-2); font-style: italic; overflow-wrap: anywhere; }
+.job-why .muted { font-style: normal; }
 .tag.warn { background: color-mix(in srgb, var(--bad) 15%, transparent); color: var(--bad); }
 
 .empty { color: var(--ink-2); font-size: 14px; margin: 4px 0 0; }

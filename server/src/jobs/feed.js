@@ -77,7 +77,10 @@ export function dedupe(jobs) {
   return out;
 }
 
-export const JOB_FIELDS = ['id', 'title', 'company', 'location', 'distance_km', 'category', 'contract_type', 'source', 'url', 'date_posted', 'scraped_at'];
+export const JOB_FIELDS = ['id', 'title', 'company', 'location', 'distance_km', 'category', 'contract_type', 'source', 'url', 'date_posted', 'scraped_at', 'toerisme', 'toerisme_snippet'];
+
+/** Max. length of `toerisme_snippet` (a short explanation, never the full vacancy text). */
+export const SNIPPET_LIMIT = 200;
 
 /** Problems with one job against the schema (empty array = valid). */
 export function validateJob(j) {
@@ -92,6 +95,9 @@ export function validateJob(j) {
   if (!(j.contract_type === null || typeof j.contract_type === 'string')) errs.push('contract_type moet tekst of null zijn');
   if (!(j.date_posted === null || (typeof j.date_posted === 'string' && !Number.isNaN(Date.parse(j.date_posted))))) errs.push('date_posted moet ISO-8601 of null zijn');
   if (typeof j.url === 'string' && !/^https:\/\//.test(j.url)) errs.push('url moet https zijn');
+  if (typeof j.toerisme !== 'boolean') errs.push('toerisme moet true of false zijn');
+  if (!(j.toerisme_snippet === null || (typeof j.toerisme_snippet === 'string' && j.toerisme_snippet.length <= SNIPPET_LIMIT))) errs.push('toerisme_snippet moet korte tekst of null zijn');
+  if (j.toerisme === false && j.toerisme_snippet !== null) errs.push('toerisme_snippet hoort null te zijn zonder toerisme');
   return errs;
 }
 

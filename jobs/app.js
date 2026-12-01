@@ -3,11 +3,11 @@
 
 import {
   CATEGORY_LABELS, DEFAULT_FILTERS, MAX_KM,
-  cleanJobs, countByCategory, distinct, filterJobs, filtersToHash, parseFilters, sortJobs, townOptions,
-} from './filter.js?v=1';
+  cleanJobs, countByCategory, countTourism, distinct, filterJobs, filtersToHash, parseFilters, sortJobs, townOptions,
+} from './filter.js?v=2';
+import { esc, tourismBadge, tourismWhy } from './render.js?v=2';
 
 const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const TZ = 'Europe/Brussels';
 const PAGE = 50;
 const km = new Intl.NumberFormat('nl-BE', { maximumFractionDigits: 1 });
@@ -98,13 +98,14 @@ function writeForm() {
   f.km.value = String(s.km);
   f.q.value = s.q;
   f.regional.checked = s.regional;
+  f.toerisme.checked = s.toerisme;
   $('km-label').textContent = `${km.format(s.km)} km`;
 }
 
 function readForm() {
   const f = form();
   return {
-    cat: f.cat.value, town: f.town.value, km: Number(f.km.value), regional: f.regional.checked,
+    cat: f.cat.value, town: f.town.value, km: Number(f.km.value), regional: f.regional.checked, toerisme: f.toerisme.checked,
     q: f.q.value, contract: f.contract.value, source: f.source.value, sort: f.sort.value,
   };
 }
@@ -172,6 +173,7 @@ function renderKpis() {
 function jobItem(j) {
   const posted = fmtDate(j.date_posted);
   const meta = [
+    tourismBadge(j),
     `<span class="tag cat-${esc(j.category)}">${esc(CATEGORY_LABELS[j.category] || j.category)}</span>`,
     j.contract_type ? `<span>${esc(j.contract_type)}</span>` : '',
     `<span>${esc(j.source)}</span>`,
@@ -182,6 +184,7 @@ function jobItem(j) {
       <a class="job-title" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a>
       <div class="job-company">${esc(j.company)}</div>
       <div class="job-meta">${meta}</div>
+      ${tourismWhy(j)}
     </div>
     <div class="job-where">
       <div class="job-town">${esc(j.location)}</div>
@@ -195,6 +198,8 @@ function renderList() {
   const shown = list.slice(0, state.shown);
   $('jobs').innerHTML = shown.map(jobItem).join('');
   $('empty').hidden = list.length > 0;
+  // Aantal met toerisme binnen de andere filters, zodat je ziet wat de schakelaar oplevert.
+  $('toerisme-count').textContent = `(${countTourism(filterJobs(state.jobs, { ...state.filters, toerisme: false })).toLocaleString('nl-BE')})`;
   $('more').hidden = list.length <= shown.length;
   $('more').textContent = `Meer tonen (${(list.length - shown.length).toLocaleString('nl-BE')} resterend)`;
   $('count').textContent = list.length === state.jobs.length

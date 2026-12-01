@@ -7,10 +7,10 @@ Privé overzicht van actuele vacatures binnen 20 km van Kortrijk op `carldrx.io/
 
 | Onderdeel | Waar |
 |---|---|
-| Pagina | `jobs/index.html`, `app.js`, `filter.js`, `style.css` (pure JS, geen externe requests behalve `GET /api/jobs`; links naar vacatures openen bij de bron) |
+| Pagina | `jobs/index.html`, `app.js`, `filter.js`, `render.js`, `style.css` (pure JS, geen externe requests behalve `GET /api/jobs`; links naar vacatures openen bij de bron) |
 | API | `GET /api/jobs` in `server/src/app.js` (dezelfde Node-service als `/api/finance`) |
 | Data | JSON-bestand op het pad uit `JOBS_FILE`, standaard **`/var/lib/jobs/jobs.json`** (+ `jobs.csv` ernaast) |
-| Scraper | `server/scripts/scrape-jobs.js`, logica in `server/src/jobs/` (`classify.js`, `places.js`, `feed.js`, `robots.js`, `sources.js`) |
+| Scraper | `server/scripts/scrape-jobs.js`, logica in `server/src/jobs/` (`classify.js`, `places.js`, `feed.js`, `robots.js`, `sources.js`, `tourism.js`) |
 
 ## Categorieën
 
@@ -21,6 +21,18 @@ Privé overzicht van actuele vacatures binnen 20 km van Kortrijk op `carldrx.io/
 | `horeca-franchise` | horeca-uitbating via franchise: franchisenemer, uitbater/zaakvoerder van een franchiseconcept, of een HoReCa/Food-formule die in West-Vlaanderen (of heel België) rekruteert |
 
 Classificatie gebeurt op de titel (`classifyTitle` in `server/src/jobs/classify.js`), in volgorde horeca-franchise → sales → administratie. Winkel, kassa, slager-verkoper, magazijn en dergelijke vallen weg.
+
+## Ervaring in toerisme
+
+Los van de categorie krijgt elke job `toerisme: true` als de vacature **ervaring of een achtergrond in toerisme** vraagt (`detectTourism` in `server/src/jobs/tourism.js`). De heuristiek (NL/FR/EN):
+
+1. **Bekende valse treffers eerst wegfilteren:** travel expenses/allowance, willing to travel, business travel, reiskosten, verplaatsingsvergoeding, frais de déplacement, hôtel de ville, straatnamen (Hotelstraat, rue de l'Hôtel), hotelovernachtingen, incoming calls/goods/orders, …
+2. **Titel:** een toerismeterm in de titel telt altijd (bv. Reisadviseur, Receptionist hotel, Medewerker toerisme).
+3. **Vacaturetekst:** een toerismeterm telt alleen als in **dezelfde zin** en dichtbij (±120 tekens) een ervarings- of achtergrondwoord staat: ervaring, achtergrond, affiniteit, kennis van, diploma/bachelor/opleiding, vereist, gewenst, troef, plus · experience, background, degree, required, preferred, asset · expérience, connaissance, formation, requis, un atout, … Zegt de zin dat er geen ervaring nodig is („geen ervaring vereist”, „no experience needed”, „pas d'expérience”), dan telt hij niet.
+4. **Sterke termen** (de sector zelf): toerisme/toeristisch, tourism(e), reisbureau, reisagent, reisorganisator, reisadviseur, tour operator, incoming agency, agence de voyages, voyagiste, hôtellerie, hotelschool, hospitality, travel industry/agency, tourist/visitor office, office de tourisme, onthaal toerisme, bezoekerscentrum, vakantiepark. **Zwakke termen** (hotel, recreatie, travel, loisirs) tellen ook alleen naast een ervaringswoord. **Horeca alleen telt nooit.**
+5. Een bedrijf dat zelf een reisbureau is („Wij zijn een reisbureau”) zonder gevraagde ervaring telt niet.
+
+Niet foutloos, wel verdedigbaar en getest (`server/test/jobs-tourism.test.js`, alleen verzonnen zinnen). `toerisme_snippet` bevat de zin die de vlag zette (max. ±160 tekens), of `Titel: …`. De volledige vacaturetekst wordt nooit bewaard of gelogd.
 
 ## API: `GET /api/jobs`
 
@@ -51,7 +63,9 @@ De inhoud van het bestand komt nooit in het log of in een foutmelding.
     id, title, company, location,
     distance_km: number | null,        // haversine vanaf stadscentrum Kortrijk, ≤ 20,0; null = regionaal
     category, contract_type: string | null, source, url,
-    date_posted: ISO-8601 | null, scraped_at
+    date_posted: ISO-8601 | null, scraped_at,
+    toerisme: boolean,                 // ervaring/achtergrond in toerisme gevraagd (zie hierboven)
+    toerisme_snippet: string | null    // korte zinsnede (≤ 200 tekens) die de vlag verklaart; null als toerisme false is
   } ]
 }
 ```
@@ -59,12 +73,14 @@ De inhoud van het bestand komt nooit in het log of in een foutmelding.
 - Alle job-velden hierboven zijn verplicht (eventueel `null` waar aangegeven). Extra velden negeert de pagina.
 - `distance_km: null` alleen voor regionale franchise-opportuniteiten zonder vaste plaats; `location` is dan bv. `"West-Vlaanderen"`.
 - De pagina toont alleen jobs met een `http(s)`-URL; alle tekst gaat ge-escaped de DOM in.
+- Een feed van vóór de toerisme-velden blijft werken op de pagina: een ontbrekende `toerisme` geldt als `false`.
+- `jobs.csv` heeft dezelfde kolommen, dus ook `toerisme` (`true`/`false`) en `toerisme_snippet`.
 
 ## Pagina
 
-- Filters: categorie (ook via de tegels bovenaan), gemeente, max. afstand (0–20 km), regionaal aan/uit, contracttype, bron, zoeken op titel/bedrijf, sorteren (dichtst bij, nieuwste, titel).
-- Filters staan in de URL-hash (bv. `/jobs/#cat=sales&km=10`), dus een gefilterde weergave is te bookmarken. De hash gaat nooit naar de server.
-- Per job: titel (link naar de bron), bedrijf, gemeente, afstand, categorie, contracttype, bron, datum geplaatst.
+- Filters: categorie (ook via de tegels bovenaan), gemeente, max. afstand (0–20 km), regionaal aan/uit, **alleen ervaring toerisme** aan/uit (standaard uit = alle jobs; met het aantal binnen de andere filters), contracttype, bron, zoeken op titel/bedrijf, sorteren (dichtst bij, nieuwste, titel).
+- Filters staan in de URL-hash (bv. `/jobs/#cat=sales&km=10` of `/jobs/#toerisme=1`), dus een gefilterde weergave is te bookmarken. De hash gaat nooit naar de server.
+- Per job: titel (link naar de bron), bedrijf, gemeente, afstand, categorie, contracttype, bron, datum geplaatst. Jobs met `toerisme: true` krijgen een badge **Toerisme** en eronder de zinsnede uit `toerisme_snippet` (ge-escaped).
 - Onderaan: het bronnenrapport van de laatste scrape.
 
 ## Scraper
@@ -79,6 +95,7 @@ node scripts/scrape-jobs.js --out /tmp/x/jobs.json --no-csv --no-verify --max-pa
 - **Stateless:** geen login, geen sessie, geen cookies, geen secrets, geen cache. Elke run bouwt het bestand volledig opnieuw op.
 - **Schrijven:** atomair (tijdelijk bestand + `rename`, rechten `640`). Mappen met de naam `build`, `dist`, `out` of `.cache` worden geweigerd. Vindt een run **geen enkele** job (bv. VDAB onbereikbaar), dan blijft het bestaande bestand staan en is de exitcode `2`.
 - **robots.txt:** per host opgehaald en voor elk pad gecontroleerd. Verboden paden worden overgeslagen en in `sources` gemeld, nooit geforceerd. Is robots.txt onbereikbaar (5xx/netwerk), dan wordt die host overgeslagen.
+- **Toerisme:** geen extra verzoeken. VDAB: de tekst komt uit dezelfde detail-response als de bestaanscontrole (`vdabDetailText`: alle tekstvelden behalve id's, URL's, datums en contactgegevens); met `--no-verify` wordt alleen de titel gescand. Franchise.be: `Description` uit de zoek-API. Merkpagina's: de paginatekst die al opgehaald wordt. Het bronnenrapport van VDAB telt het aantal treffers (`toerisme`).
 - **Dedupe:** op URL (host zonder `www`, pad, hoofdletterongevoelig) en op (titel, bedrijf, gemeente). Volgorde: VDAB, Franchise.be, merkpagina's.
 - **Duur:** ongeveer 20–40 minuten (VDAB antwoordt traag, 500 ms pauze vóór elk verzoek, max. 2 tegelijk bij de controle; redirects worden per stap tegen robots.txt gecontroleerd).
 

@@ -6,7 +6,8 @@
 //
 //   --out        JSON output (default: $JOBS_FILE or /var/lib/jobs/jobs.json)
 //   --csv        CSV output (default: same folder as --out, jobs.csv)
-//   --no-verify  skip the existence check per vacancy (VDAB detail API, HTTP 200 for the rest)
+//   --no-verify  skip the existence check per vacancy (VDAB detail API, HTTP 200 for the rest);
+//                VDAB jobs are then only scanned for tourism experience on their title
 //   --max-pages  max. result pages per VDAB search term (default 20, 100 results per page)
 //   --delay      pause before every request in ms (default 500)
 //   --dry-run    print counts and the sources report, write nothing
@@ -21,6 +22,7 @@ import { mkdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { buildFeed, brusselsIso, dedupe, toCsv, validateJob } from '../src/jobs/feed.js';
 import { isAllowed, parseRobots } from '../src/jobs/robots.js';
+import { applyTourism, vdabDetailText } from '../src/jobs/tourism.js';
 import {
   BRAND_PAGES, FRANCHISE_BE, SKIPPED_SOURCES, VDAB, VDAB_KEYWORDS,
   brandToJob, extractVdabKey, franchiseToJob, vdabBundleUrls, vdabDetailActive, vdabSearchBody, vdabToJob,
@@ -207,6 +209,7 @@ async function scrapeVdab(opts, scrapedAt) {
   if (opts.verify) {
     let closed = 0;
     let unverified = 0;
+    let tourism = 0;
     const keep = await mapLimit(list, CONCURRENCY, async (job) => {
       const id = job.id.replace(/^vdab-/, '');
       try {
@@ -214,9 +217,17 @@ async function scrapeVdab(opts, scrapedAt) {
         report.requests++;
         if (res.status === 404 || res.status === 410) { closed++; return false; }
         if (!res.ok) { unverified++; return true; }
-        const active = vdabDetailActive(await res.json());
-        if (!active) closed++;
-        return active;
+        const detail = await res.json();
+        const active = vdabDetailActive(detail);
+        if (!active) {
+          closed++;
+          return false;
+        }
+        // Same response, no extra request: scan the full vacancy text for tourism experience.
+        // The text itself is never stored or logged, only the flag and a short snippet.
+        applyTourism(job, vdabDetailText(detail));
+        if (job.toerisme) tourism++;
+        return true;
       } catch {
         unverified++;
         return true;
@@ -224,6 +235,7 @@ async function scrapeVdab(opts, scrapedAt) {
     });
     list = list.filter((_, i) => keep[i]);
     report.verify = { method: 'GET /rest/vindeenjob/v4/vacatures/{id}', closed, unverified };
+    report.toerisme = tourism;
   }
   if (errors.length) report.errors = errors.slice(0, 20);
   report.jobs = list.length;
