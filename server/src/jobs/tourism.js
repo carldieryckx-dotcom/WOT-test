@@ -1,21 +1,27 @@
-// Detection of requested experience or background in tourism (JOBS.md, issue #29).
+// Detection of requested experience or background in tourism (JOBS.md, issues #29 and #31).
 //
-// Heuristic, NL/FR/EN, on title + full vacancy text:
+// Only a *concrete* experience or background requirement in the tourism sector counts, NL/FR/EN:
 //   1. Remove known false positives first (travel expenses, verplaatsingsvergoeding, "hôtel de ville",
-//      street names like "Hotelstraat", "incoming calls", …).
-//   2. Title: a tourism term in the title counts (the job itself is in the sector).
-//   3. Text: a tourism term only counts when an experience/background cue ("ervaring", "achtergrond",
-//      "experience", "expérience", "diploma", "affiniteit", …) stands in the same sentence and close
-//      by (±CUE_WINDOW characters), and the sentence does not say that no experience is needed.
-//      A company that merely *is* a travel agency ("Wij zijn een reisbureau") does not count.
-//   4. "Horeca" alone never counts; "hotel", "recreatie" and "travel" are weak terms that only count
-//      next to a cue (or in the title for "hotel").
+//      street names like "Hotelstraat", a hotel stay paid by the employer, "incoming calls", …).
+//   2. Sector terms are narrow: toerisme/toeristisch, tourism(e)/touristique/tourist, hospitality,
+//      hotel/hotelsector/hôtellerie. Travel/reis/reizen/transport/cruise, reisbureau, reisagent,
+//      reisorganisator, groepsreizen, recreatie and horeca are never a trigger on their own.
+//   3. The term must belong to an experience/background cue in the same sentence:
+//        - cue first, then a preposition and the term ("ervaring in de toeristische sector",
+//          "achtergrond in toerisme", "expérience dans le tourisme", "experience in hospitality",
+//          "ervaring binnen onthaal, receptie of hospitality"), or
+//        - the term right before the cue ("hotelervaring", "tourism experience", "toeristische ervaring").
+//      Diploma, bachelor, opleiding, affiniteit, interesse, kennis van … are not experience: when such a
+//      word stands between the cue and the term, the term belongs to that word and does not count.
+//      A sentence that says no experience is needed does not count.
+//   4. The title is scanned the same way: a title only counts when it states the requirement itself
+//      ("Receptionist met ervaring in hotel"), not when it merely names the job ("Hotel receptionist").
 //
 // The result holds a short snippet (max. SNIPPET_MAX characters) as explanation; the full text is
 // never returned or stored.
 
 export const SNIPPET_MAX = 160;
-const CUE_WINDOW = 120;
+const MAX_GAP = 90; // max. characters between the cue and the sector term
 
 // Lower case and without accents, keeping the exact length so indices map back to the original text.
 function fold(s) {
@@ -42,36 +48,27 @@ export function plainText(s) {
     .trim();
 }
 
-// Strong terms: the sector itself. Matched on folded text (lower case, no accents).
-const STRONG = [
-  'toeris(me|tisch\\w*|tiek)', 'touris(m|me|tique\\w*|tic)', 'tourist(ic)? (office|information|board)',
-  'toerismekanto\\w*', 'toeristische dienst', 'onthaal toerisme', 'toeristisch onthaal',
-  'reisbureau\\w*', 'reisagent\\w*', 'reisorganisat\\w*', 'reisadviseu\\w*', 'reisconsulent\\w*', 'reisbranche', 'reissector',
-  'reisleid\\w*', 'reisbegeleid\\w*',
-  'tour ?operat\\w*', 'touroperat\\w*', 'tour ?guide', 'gids toerisme',
-  'agen(ce|t)s? de voyages?', 'voyagiste', 'office de tourisme', 'hotellerie', 'hotelschool', 'hotelmanagement',
-  'hospitality', 'travel (agen\\w*|industry|sector|trade|retail|consultant|designer|advis\\w*|specialist|company|companies|management|branche)',
-  'incoming[- ](agen\\w*|kanto\\w*|tour\\w*|travel|operat\\w*|reiz\\w*|toeris\\w*)',
-  'visitor (centre|center|office|information)', 'bezoekerscentr\\w*', 'vakantieparken?', 'vakantiecentr\\w*',
-  'recreatie- en toeris\\w*', 'toerisme en recreatie', 'tourisme et loisirs',
+// Sector terms (folded: lower case, no accents). Deliberately narrow, see the header.
+const TERM = [
+  'toeris(me\\w*|tisch\\w*|tiek)', 'touris(m|me|tique\\w*|tic|t)s?', 'hospitality',
+  'hotel(s|sector|wezen|lerie|ier\\w*|business|industry|branche)?',
 ].join('|');
-// Weak terms: only with an experience cue nearby (or "hotel" in the title).
-const WEAK = ['hotels?', 'recreatie(sector|ve sector|f)?', 'recreatieve', 'travel', 'loisirs'].join('|');
+const TERM_RE = new RegExp(`\\b(${TERM})\\b`, 'g');
 
-const STRONG_RE = new RegExp(`\\b(${STRONG})\\b`, 'g');
-const WEAK_RE = new RegExp(`\\b(${WEAK})\\b`, 'g');
-const TITLE_RE = new RegExp(`\\b(${STRONG}|hotels?)\\b`);
-
-// Experience / background / requirement cues (folded).
-const CUE_RE = new RegExp(`\\b(${[
-  'ervaring\\w*', 'ervaren', 'werkervaring', 'achtergrond', 'affiniteit', 'voeling', 'kennis van', 'sectorkennis',
-  'gewerkt', 'diploma\\w*', 'bachelor\\w*', 'master\\w*', 'graduaat', 'opleiding', 'studies?', 'vereist\\w*', 'gewenst\\w*',
-  'bij voorkeur', 'troef', 'pluspunt', 'een plus', 'is een pre',
-  'experience\\w*', 'experienced', 'background', 'knowledge of', 'track record', 'familiar with', 'degree',
-  'worked in', 'required', 'preferred', 'is a plus', 'is an asset',
-  'experiences?', 'experimente\\w*', 'connaissance\\w*', 'formation', 'diplome\\w*', 'souhaite\\w*',
-  'requis\\w*', 'un atout', 'un plus', 'issu\\w* du secteur', 'du secteur',
-].join('|')})\\b`);
+// Experience / background cues (folded). No diploma, affinity or generic "required" words.
+const CUE = [
+  'ervaring\\w*', 'werkervaring', 'ervaren', 'achtergrond', 'gewerkt', 'werkte', 'opgedaan',
+  'experience[sd]?', 'background', 'worked', 'working',
+  'experimente\\w*', 'issue?s? du secteur',
+].join('|');
+const CUE_RE = new RegExp(`\\b(${CUE})\\b`, 'g');
+// Cue first: a few words at most, then a preposition that ties the cue to the term.
+const LINK_RE = /^\s*(\S+\s+){0,3}?(in|binnen|bij|met|als|uit|op|dans|en|au|aux|chez|within|at|from|with|for)\s/;
+// Term first: "hotelervaring", "tourism experience", "toeristische ervaring", "expérience hôtelière".
+const COMPOUND_RE = new RegExp(`\\b(${TERM})[- ]?([a-z]+ )?(ervaring|experience|achtergrond|background)\\b|\\b(experience|ervaring) (hoteliere|touristique)\\b`, 'g');
+// Words that take the term away from the experience cue ("achtergrond of affiniteit met toerisme",
+// "gelijkwaardig door ervaring" after a list of studies, "ervaring en een diploma toerisme").
+const BLOCK_RE = /\b(affiniteit|affinity|affinite|interesse|interest|interet|passie|passion|voeling|kennis|knowledge|connaissance\w*|diploma\w*|diplome\w*|degree|bachelor\w*|master\w*|graduaat|opleiding\w*|studie\w*|study|studies|formation|geboeid|fascinat\w*|liefde|love)\b/;
 
 // "No experience required" and the like: the sentence does not ask for experience.
 const NEGATION_RE = new RegExp([
@@ -87,7 +84,9 @@ const FALSE_POSITIVES = new RegExp([
   '(willing(ness)? to|able to|ready to|need to|have to|must|will|you) travel', 'travel(ling)? (abroad|frequently|regularly|occasionally|within|across|to)',
   'travel (\\d+|up to)', 'business travel', 'commuting|woon-werkverkeer',
   'reiskost\\w*', 'reisvergoeding\\w*', 'verplaatsingsvergoeding\\w*', 'frais de (deplacement|voyage)',
-  'hotel de ville', 'hotels? (en|and|et) (verblijf|accommodation|logement)', 'hotelovernachting\\w*', "nuits? d'hotel",
+  'hotel de ville', 'hotel op kosten\\w*', 'hotel (paid|covered|betaald|vergoed)\\w*',
+  '(verblijf|verblijft|overnachting\\w*|overnacht\\w*|logement|logeert|accommodation|stay\\w*|nuitee?s?) (in|à|a|at) (een |un |a |the |l\'|het )?hotels?',
+  'hotels? (en|and|et) (verblijf|accommodation|logement)', 'hotelovernachting\\w*', "nuits? d'hotel",
   'hotel\\w*(straat|laan|plein|dreef|weg)', "(rue|avenue|place|chaussee) de l'hotel",
   'incoming (calls?|goods|mail|post|orders?|shipments?|oproepen|gesprekken|goederen|facturen|invoices?|stock|leads?)',
 ].join('|'), 'g');
@@ -121,22 +120,30 @@ function snippetFrom(original, start, end, hitStart, hitEnd) {
   return s.slice(0, SNIPPET_MAX + 2);
 }
 
-/** First tourism hit with an experience cue in `text`, or null. */
+/** First concrete tourism experience requirement in `original`, or null. */
 function textHit(original) {
   const folded = blank(fold(original));
   const hits = [];
-  for (const re of [STRONG_RE, WEAK_RE]) {
-    re.lastIndex = 0;
-    for (const m of folded.matchAll(re)) hits.push({ index: m.index, end: m.index + m[0].length });
+  TERM_RE.lastIndex = 0;
+  CUE_RE.lastIndex = 0;
+  COMPOUND_RE.lastIndex = 0;
+  const cues = [...folded.matchAll(CUE_RE)].map((m) => ({ index: m.index, end: m.index + m[0].length }));
+  for (const m of folded.matchAll(TERM_RE)) {
+    const t = { index: m.index, end: m.index + m[0].length };
+    // Nearest cue before the term, in the same sentence and within MAX_GAP characters.
+    const c = cues.filter((x) => x.end <= t.index && t.index - x.end <= MAX_GAP).at(-1);
+    if (!c) continue;
+    const [s] = sentenceAround(folded, t.index);
+    if (c.index < s) continue;
+    const between = folded.slice(c.end, t.index);
+    if (!LINK_RE.test(`${between} `) || BLOCK_RE.test(between)) continue;
+    hits.push({ index: c.index, end: t.end });
   }
+  for (const m of folded.matchAll(COMPOUND_RE)) hits.push({ index: m.index, end: m.index + m[0].length });
   hits.sort((x, y) => x.index - y.index);
   for (const h of hits) {
     const [s, e] = sentenceAround(folded, h.index);
-    const sentence = folded.slice(s, e);
-    if (NEGATION_RE.test(sentence)) continue;
-    const ws = Math.max(s, h.index - CUE_WINDOW);
-    const we = Math.min(e, h.end + CUE_WINDOW);
-    if (!CUE_RE.test(folded.slice(ws, we))) continue;
+    if (NEGATION_RE.test(folded.slice(s, e))) continue;
     return snippetFrom(original, s, e, h.index, h.end);
   }
   return null;
@@ -150,10 +157,7 @@ function textHit(original) {
  */
 export function detectTourism(title, text = '') {
   const t = String(title ?? '').replace(/\s+/g, ' ').trim();
-  const ft = blank(fold(t));
-  if (TITLE_RE.test(ft)) {
-    return { toerisme: true, toerisme_snippet: `Titel: ${t}`.slice(0, SNIPPET_MAX) };
-  }
+  if (textHit(t)) return { toerisme: true, toerisme_snippet: `Titel: ${t}`.slice(0, SNIPPET_MAX) };
   const snippet = textHit(plainText(text));
   return snippet ? { toerisme: true, toerisme_snippet: snippet } : { toerisme: false, toerisme_snippet: null };
 }

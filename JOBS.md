@@ -24,15 +24,19 @@ Classificatie gebeurt op de titel (`classifyTitle` in `server/src/jobs/classify.
 
 ## Ervaring in toerisme
 
-Los van de categorie krijgt elke job `toerisme: true` als de vacature **ervaring of een achtergrond in toerisme** vraagt (`detectTourism` in `server/src/jobs/tourism.js`). De heuristiek (NL/FR/EN):
+Los van de categorie krijgt elke job `toerisme: true` als de vacature **concrete ervaring of een achtergrond in de toeristische sector** vraagt (`detectTourism` in `server/src/jobs/tourism.js`, issues #29 en #31). De heuristiek (NL/FR/EN):
 
-1. **Bekende valse treffers eerst wegfilteren:** travel expenses/allowance, willing to travel, business travel, reiskosten, verplaatsingsvergoeding, frais de déplacement, hôtel de ville, straatnamen (Hotelstraat, rue de l'Hôtel), hotelovernachtingen, incoming calls/goods/orders, …
-2. **Titel:** een toerismeterm in de titel telt altijd (bv. Reisadviseur, Receptionist hotel, Medewerker toerisme).
-3. **Vacaturetekst:** een toerismeterm telt alleen als in **dezelfde zin** en dichtbij (±120 tekens) een ervarings- of achtergrondwoord staat: ervaring, achtergrond, affiniteit, kennis van, diploma/bachelor/opleiding, vereist, gewenst, troef, plus · experience, background, degree, required, preferred, asset · expérience, connaissance, formation, requis, un atout, … Zegt de zin dat er geen ervaring nodig is („geen ervaring vereist”, „no experience needed”, „pas d'expérience”), dan telt hij niet.
-4. **Sterke termen** (de sector zelf): toerisme/toeristisch, tourism(e), reisbureau, reisagent, reisorganisator, reisadviseur, tour operator, incoming agency, agence de voyages, voyagiste, hôtellerie, hotelschool, hospitality, travel industry/agency, tourist/visitor office, office de tourisme, onthaal toerisme, bezoekerscentrum, vakantiepark. **Zwakke termen** (hotel, recreatie, travel, loisirs) tellen ook alleen naast een ervaringswoord. **Horeca alleen telt nooit.**
-5. Een bedrijf dat zelf een reisbureau is („Wij zijn een reisbureau”) zonder gevraagde ervaring telt niet.
+1. **Bekende valse treffers eerst wegfilteren:** travel expenses/allowance, willing to travel, travel as required, business travel, reiskosten, verplaatsingsvergoeding, frais de déplacement, hôtel de ville, straatnamen (Hotelstraat, rue de l'Hôtel), hotelovernachtingen, hotel op kosten van de werkgever of als verblijf tijdens een opleiding, incoming calls/goods/orders, …
+2. **Sectortermen (smal):** toerisme/toeristisch/toerismesector, tourism(e)/touristique/tourist, hospitality, hotel/hotelsector/hôtellerie. **Nooit een trigger op zich:** travel, reis/reizen, reisbureau, reisagent, reisorganisator, reisplanner, groepsreizen, transport, cruise (travel is jezelf verplaatsen, geen sector), recreatie (bv. fitness of maaltijden op het bedrijf) en **horeca**.
+3. **Ervaringseis:** de sectorterm moet bij een ervarings- of achtergrondwoord horen, in **dezelfde zin**:
+   - eerst het ervaringswoord, dan een voorzetsel en de term (max. ±90 tekens): „ervaring in de toeristische sector”, „achtergrond in toerisme”, „ervaring binnen de eventsector of toerisme”, „ervaring in een gelijkaardige functie binnen onthaal, receptie of hospitality”, „ervaring in een hotel”, „expérience dans le tourisme”, „experience in the hospitality industry”;
+   - of de term vlak vóór het ervaringswoord: „hotelervaring”, „tourism experience”, „toeristische ervaring”.
 
-Niet foutloos, wel verdedigbaar en getest (`server/test/jobs-tourism.test.js`, alleen verzonnen zinnen). `toerisme_snippet` bevat de zin die de vlag zette (max. ±160 tekens), of `Titel: …`. De volledige vacaturetekst wordt nooit bewaard of gelogd.
+   Ervaringswoorden: ervaring, werkervaring, ervaren, achtergrond, gewerkt/werkte · experience(d), background, worked/working · expérience, expérimenté, issu du secteur. **Geen** ervaringswoord: diploma, bachelor/master, opleiding, studies, affiniteit, interesse, passie, kennis van. Staat zo'n woord tussen het ervaringswoord en de term („commerciële achtergrond of affiniteit met toerisme”, „diploma (… Toerisme …) of gelijkwaardig door ervaring”), dan telt de term niet. **Een diploma of studierichting toerisme alleen telt dus niet.** Zegt de zin dat er geen ervaring nodig is („geen ervaring vereist”, „no experience needed”, „pas d'expérience”), dan telt hij evenmin.
+4. **Titel:** wordt op dezelfde manier gescand. De functie alleen („Hotel receptionist”, „Group Travel Planner”, „Reisadviseur”) telt **niet**; alleen een titel die de ervaringseis zelf formuleert („Receptionist met ervaring in hotel”).
+5. Een bedrijf dat zelf in het toerisme actief is („Wij zijn een reisbureau”) zonder gevraagde ervaring telt niet.
+
+Niet foutloos, wel verdedigbaar en getest (`server/test/jobs-tourism.test.js`, alleen verzonnen zinnen en korte zinsneden, nooit volledige vacatureteksten). `toerisme_snippet` bevat de zin die de vlag zette (max. ±160 tekens), of `Titel: …`. De volledige vacaturetekst wordt nooit bewaard of gelogd.
 
 ## API: `GET /api/jobs`
 
@@ -78,8 +82,8 @@ De inhoud van het bestand komt nooit in het log of in een foutmelding.
 
 ## Pagina
 
-- Filters: categorie (ook via de tegels bovenaan), gemeente, max. afstand (0–20 km), regionaal aan/uit, **alleen ervaring toerisme** aan/uit (standaard uit = alle jobs; met het aantal binnen de andere filters), contracttype, bron, zoeken op titel/bedrijf, sorteren (dichtst bij, nieuwste, titel).
-- Filters staan in de URL-hash (bv. `/jobs/#cat=sales&km=10` of `/jobs/#toerisme=1`), dus een gefilterde weergave is te bookmarken. De hash gaat nooit naar de server.
+- Filters: categorie (ook via de tegels bovenaan), gemeente, max. afstand (0–20 km), regionaal aan/uit, **alleen ervaring toerisme** aan/uit (standaard uit = alle jobs; met het aantal binnen de andere filters), contracttype, bron, zoeken op titel/bedrijf, sorteren (**standaard nieuwste eerst** op `date_posted`, jobs zonder datum achteraan; ook dichtst bij of titel).
+- Filters staan in de URL-hash (bv. `/jobs/#cat=sales&km=10`, `/jobs/#toerisme=1` of `/jobs/#sort=afstand`), dus een gefilterde weergave is te bookmarken. Standaardwaarden blijven uit de hash: zonder `sort=` is het nieuwste eerst. De hash gaat nooit naar de server.
 - Per job: titel (link naar de bron), bedrijf, gemeente, afstand, categorie, contracttype, bron, datum geplaatst. Jobs met `toerisme: true` krijgen een badge **Toerisme** en eronder de zinsnede uit `toerisme_snippet` (ge-escaped).
 - Onderaan: het bronnenrapport van de laatste scrape.
 
