@@ -6,7 +6,7 @@ export const CATEGORY_LABELS = {
   'horeca-franchise': 'Horeca-franchise',
 };
 export const MAX_KM = 20;
-export const SORTS = ['afstand', 'nieuw', 'titel'];
+export const SORTS = ['nieuw', 'afstand', 'titel'];
 
 const norm = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -17,7 +17,7 @@ export function cleanJobs(list) {
   return list.filter((j) => j && typeof j === 'object' && j.title && /^https?:\/\//i.test(String(j.url || '')));
 }
 
-export const DEFAULT_FILTERS = Object.freeze({ cat: '', town: '', km: MAX_KM, regional: true, toerisme: false, q: '', contract: '', source: '', sort: 'afstand' });
+export const DEFAULT_FILTERS = Object.freeze({ cat: '', town: '', km: MAX_KM, regional: true, toerisme: false, q: '', contract: '', source: '', sort: 'nieuw' });
 
 /** Filters uit een hash/querystring ("#cat=sales&km=10"), met standaardwaarden en grenzen. */
 export function parseFilters(str) {
@@ -79,14 +79,14 @@ const time = (j) => {
   return Number.isNaN(t) ? -Infinity : t;
 };
 
-/** Sorteert een kopie: afstand (regionaal achteraan), nieuwste eerst, of titel. */
-export function sortJobs(jobs, sort = 'afstand') {
+/** Sorteert een kopie: nieuwste eerst (standaard; zonder datum achteraan), afstand (regionaal achteraan), of titel. */
+export function sortJobs(jobs, sort = DEFAULT_FILTERS.sort) {
   const byTitle = (a, b) => String(a.title).localeCompare(String(b.title), 'nl');
   const dist = (j) => (isNum(j.distance_km) ? j.distance_km : Infinity);
   const list = jobs.slice();
-  if (sort === 'nieuw') return list.sort((a, b) => time(b) - time(a) || dist(a) - dist(b) || byTitle(a, b));
+  if (sort === 'afstand') return list.sort((a, b) => dist(a) - dist(b) || time(b) - time(a) || byTitle(a, b));
   if (sort === 'titel') return list.sort(byTitle);
-  return list.sort((a, b) => dist(a) - dist(b) || time(b) - time(a) || byTitle(a, b));
+  return list.sort((a, b) => time(b) - time(a) || dist(a) - dist(b) || byTitle(a, b));
 }
 
 /** Gemeenten met aantal en afstand, gesorteerd op afstand en dan naam (regionaal achteraan). */

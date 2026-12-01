@@ -35,6 +35,23 @@ test('search, contract and source', () => {
   assert.equal(filterJobs(jobs, f({ source: 'Franchise.be' })).length, 1);
 });
 
+test('default sort: newest first, jobs without date last (issue #31)', () => {
+  assert.equal(DEFAULT_FILTERS.sort, 'nieuw');
+  const dates = sortJobs(jobs).map((j) => j.date_posted);
+  assert.deepEqual(sortJobs(jobs).map((j) => j.id), sortJobs(jobs, 'nieuw').map((j) => j.id));
+  assert.equal(sortJobs(jobs)[0].id, 'test-sales-menen'); // 29/11, de nieuwste
+  const dated = dates.filter(Boolean);
+  assert.deepEqual(dated, dated.slice().sort().reverse()); // aflopend
+  assert.deepEqual(dates.slice(dated.length), dates.filter((d) => d === null)); // zonder datum achteraan
+  const mini = [
+    { id: 'geen', title: 'A', date_posted: null },
+    { id: 'oud', title: 'B', date_posted: '2026-11-01T09:00:00+01:00' },
+    { id: 'nieuw', title: 'C', date_posted: '2026-11-30T09:00:00+01:00' },
+  ];
+  assert.deepEqual(sortJobs(mini).map((j) => j.id), ['nieuw', 'oud', 'geen']);
+  assert.deepEqual(sortJobs(mini, DEFAULT_FILTERS.sort).map((j) => j.id), ['nieuw', 'oud', 'geen']);
+});
+
 test('sorting', () => {
   const byDist = sortJobs(jobs, 'afstand');
   assert.equal(byDist.at(-1).id, 'test-franchise-regionaal'); // zonder afstand achteraan
@@ -53,11 +70,18 @@ test('town options, distinct values and counts', () => {
 });
 
 test('filters survive a round trip through the URL hash', () => {
-  const want = f({ cat: 'sales', town: 'Sint-Eloois-Vijve', km: 7, regional: false, q: 'a&b', sort: 'nieuw' });
+  const want = f({ cat: 'sales', town: 'Sint-Eloois-Vijve', km: 7, regional: false, q: 'a&b', sort: 'titel' });
   assert.deepEqual(parseFilters(filtersToHash(want)), want);
   assert.equal(filtersToHash(DEFAULT_FILTERS), '');
   assert.deepEqual(parseFilters('#cat=retail&km=99&sort=x'), DEFAULT_FILTERS); // ongeldig -> standaard, km begrensd
   assert.equal(parseFilters('#km=-3').km, 0);
+  // sorteren: zonder sort= is nieuwste eerst de standaard, #sort=afstand blijft werken
+  assert.equal(parseFilters('').sort, 'nieuw');
+  assert.equal(parseFilters('#cat=sales').sort, 'nieuw');
+  assert.equal(parseFilters('#sort=afstand').sort, 'afstand');
+  assert.equal(filtersToHash(f({ sort: 'afstand' })), '#sort=afstand');
+  assert.equal(filtersToHash(f({ sort: 'nieuw' })), '');
+  for (const sort of ['nieuw', 'afstand', 'titel']) assert.equal(parseFilters(filtersToHash(f({ sort }))).sort, sort);
 });
 
 test('tourism toggle: default off = all jobs, on = only toerisme: true, via #toerisme=1', () => {

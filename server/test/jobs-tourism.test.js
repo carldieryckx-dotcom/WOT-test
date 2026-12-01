@@ -1,5 +1,5 @@
-// Detection of requested tourism experience (server/src/jobs/tourism.js, issue #29).
-// Only synthetic example sentences: no live vacancy texts.
+// Detection of requested tourism experience (server/src/jobs/tourism.js, issues #29 and #31).
+// Only synthetic example sentences and short excerpts (issue #31): no full vacancy texts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SNIPPET_MAX, applyTourism, detectTourism, plainText, vdabDetailText } from '../src/jobs/tourism.js';
@@ -9,34 +9,69 @@ import { validateJob } from '../src/jobs/feed.js';
 const AT = '2026-11-30T13:25:54+01:00';
 const flag = (text, title = 'Administratief medewerker') => detectTourism(title, text).toerisme;
 
-test('positive: requested experience or background in tourism (NL/FR/EN)', () => {
+test('positive: concrete experience or background in tourism, hotel or hospitality (NL/FR/EN)', () => {
   const yes = [
     'Je hebt ervaring in het toerisme.',
     'Profiel: minstens 2 jaar ervaring in de toeristische sector.',
-    'Ervaring in een reisbureau of bij een touroperator is een troef.',
-    'Je hebt een achtergrond als reisagent.',
+    'Je hebt ervaring in de toerismesector.',
+    'Je hebt een achtergrond in toerisme.',
+    'ervaring binnen de eventsector of toerisme is een pluspunt', // live run #30
+    'Je hebt ervaring in een gelijkaardige functie binnen onthaal, receptie of hospitality', // live run #30
+    'Ervaring in een hotel is vereist.',
     'Bij voorkeur ervaring in de hotelsector of hospitality.',
     'Je werkte al in een hotel en hebt ervaring met onthaal.',
-    'Kennis van de recreatiesector is een pluspunt.',
-    'Je hebt een bachelor Toerisme en Recreatiemanagement.',
-    'Ervaring bij een incoming agency of reisorganisator is gewenst.',
+    'Hotelervaring is een plus.',
     'Ervaring met onthaal toerisme of in een bezoekerscentrum.',
-    'Vous avez une expérience dans le tourisme ou en agence de voyages.',
+    'Vous avez une expérience dans le tourisme.',
     'Une expérience en hôtellerie est un atout.',
-    'Experience in the travel industry is required.',
+    'Experience in the tourism industry is required.',
+    'Experience in the hospitality industry is a plus.',
     'You have a background in tourism or hospitality.',
+    'Tourism experience preferred.',
     'Previous experience at a tourist office or visitor centre is a plus.',
     '<ul><li>Ervaring in <b>toerisme</b></li></ul>',
   ];
   for (const t of yes) assert.equal(flag(t), true, t);
 });
 
-test('positive: tourism term in the title', () => {
-  for (const title of ['Reisadviseur', 'Medewerker toerisme', 'Receptionist hotel', 'Onthaalmedewerker Toerismekantoor', 'Travel consultant']) {
-    const r = detectTourism(title, '');
-    assert.equal(r.toerisme, true, title);
-    assert.match(r.toerisme_snippet, /^Titel: /);
-  }
+test('negative (issue #31, live run #30): travel, diploma, affinity, hotel stay, company facilities', () => {
+  const no = [
+    'Ability to travel as required, up to 50% or more at given times',
+    'travel as required, up to 50% or more at given times',
+    'Je volgt een onboarding van 1 week in Roeselare (van maandag tot maandag, met hotel op kosten van het bedrijf)',
+    'Mogelijkheid tot sport en ontspanning op het bedrijf (fitness, recreatie, maaltijden op de firma)',
+    'Professionele bachelor: Toerisme en recreatie',
+    'Professionele bachelor: Toerisme, recreatie en sport',
+    'Je bent in het bezit van Bachelor of Master diploma (Communicatie, Economie, Toerisme, Transport, Taal of Voeding) of bent gelijkwaardig door ervaring',
+    'Je hebt een commerciële achtergrond of affiniteit met toerisme',
+    // synthetic
+    'Je hebt een diploma Toerisme.',
+    'Je hebt ervaring en een diploma in toerisme.',
+    'Je hebt affiniteit met toerisme.',
+    'Tijdens de opleiding verblijf je in een hotel. Ervaring met Excel is vereist.',
+    'Experience in the travel industry is required.', // travel is not a sector
+    'Ervaring in een reisbureau of bij een touroperator is een troef.', // reis* is never a trigger on its own
+    'Je hebt een achtergrond als reisagent.',
+    'Ervaring met groepsreizen en transport is een plus.',
+    'Experience with cruise bookings and group travel.',
+    'Kennis van de recreatiesector is een pluspunt.',
+    'Je hebt ervaring en je bent geboeid door toerisme.',
+  ];
+  for (const t of no) assert.equal(flag(t), false, t);
+});
+
+test('title alone does not flag; a title that states the requirement does', () => {
+  const titles = [
+    'Group Travel Planner / reisorganisator groepsreizen / Commerciële binnendienst',
+    'administratief bediende voor groepsreizen/reisagent',
+    'Hotel receptionist(e) daguren',
+    'Hotelreceptionist / Balieverantwoordelijke | Intersoc Hotel Zinal',
+    'Reisadviseur', 'Medewerker toerisme', 'Receptionist hotel', 'Travel consultant',
+  ];
+  for (const title of titles) assert.deepEqual(detectTourism(title, ''), { toerisme: false, toerisme_snippet: null }, title);
+  const r = detectTourism('Receptionist met ervaring in hotel', '');
+  assert.equal(r.toerisme, true);
+  assert.equal(r.toerisme_snippet, 'Titel: Receptionist met ervaring in hotel');
 });
 
 test('negative: no tourism, incidental mentions and known false positives', () => {
@@ -60,7 +95,8 @@ test('negative: no tourism, incidental mentions and known false positives', () =
 test('doubtful: tourism mentioned, but no experience asked → not flagged', () => {
   const doubtful = [
     'Wij zijn een reisbureau in het centrum van Kortrijk.', // het bedrijf, niet het profiel
-    'Onze klanten zijn hotels en restaurants. Je hebt ervaring met verkoop.', // ander zinsdeel, andere zin
+    'Wij zijn actief in het toerisme. Je hebt ervaring met verkoop.', // andere zin
+    'Onze klanten zijn hotels en restaurants. Je hebt ervaring met verkoop.', // andere zin
     'Geen ervaring in toerisme? Geen probleem, wij leiden je op.',
     'Ervaring in het toerisme is niet vereist.',
     'No experience in tourism needed.',

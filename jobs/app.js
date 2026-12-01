@@ -4,8 +4,8 @@
 import {
   CATEGORY_LABELS, DEFAULT_FILTERS, MAX_KM,
   cleanJobs, countByCategory, countTourism, distinct, filterJobs, filtersToHash, parseFilters, sortJobs, townOptions,
-} from './filter.js?v=2';
-import { esc, tourismBadge, tourismWhy } from './render.js?v=2';
+} from './filter.js?v=3';
+import { esc, tourismBadge, tourismWhy } from './render.js?v=3';
 
 const $ = (id) => document.getElementById(id);
 const TZ = 'Europe/Brussels';
