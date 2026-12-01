@@ -4,6 +4,7 @@
 import { classifyTitle, isHorecaFranchise, normalize } from './classify.js';
 import { brusselsIso, slugify, ORIGIN } from './feed.js';
 import { lookupPlace, placesInText } from './places.js';
+import { applyTourism } from './tourism.js';
 
 /* ---------------- VDAB ---------------- */
 
@@ -74,8 +75,9 @@ export function vdabToJob(r, scrapedAt) {
   const place = lookupPlace(r.tewerkstellingsLocatieRegioOfAdres);
   if (!place) return { skip: 'locatie' };
   if (place.distance_km > ORIGIN.radius_km) return { skip: 'afstand' };
+  // Title only here; scrape-jobs.js refines it with the detail text it already fetches for the existence check.
   return {
-    job: {
+    job: applyTourism({
       id: `vdab-${id}`,
       title,
       company: String(r.vacatureBedrijfsnaam || '').trim() || 'Onbekend',
@@ -87,7 +89,7 @@ export function vdabToJob(r, scrapedAt) {
       url: `${VDAB.base}/vindeenjob/vacatures/${id}/${slugify(title) || 'vacature'}`,
       date_posted: brusselsIso(r.eerstePublicatieDatum),
       scraped_at: scrapedAt,
-    },
+    }),
   };
 }
 
@@ -134,7 +136,7 @@ export function franchiseToJob(item, scrapedAt) {
   const { location, distance_km } = regionalPlace(item.Description);
   const where = location === 'West-Vlaanderen' ? '' : ` (o.a. ${location})`;
   return {
-    job: {
+    job: applyTourism({
       id: `franchisebe-${slugify(name)}`,
       title: `${takeOver ? 'Overname horecazaak' : 'Franchisenemer-uitbater'} — ${name}${where}`,
       company: name,
@@ -146,7 +148,7 @@ export function franchiseToJob(item, scrapedAt) {
       url,
       date_posted: null,
       scraped_at: scrapedAt,
-    },
+    }, item.Description),
   };
 }
 
@@ -160,7 +162,7 @@ export const BRAND_PAGES = [
 
 export function brandToJob(brand, scrapedAt, text = '') {
   const { location, distance_km } = regionalPlace(text);
-  return {
+  return applyTourism({
     id: `brand-${slugify(brand.company)}`,
     title: `Franchisenemer-uitbater — ${brand.company}`,
     company: brand.company,
@@ -172,7 +174,7 @@ export function brandToJob(brand, scrapedAt, text = '') {
     url: brand.url,
     date_posted: null,
     scraped_at: scrapedAt,
-  };
+  }, text);
 }
 
 /* ---------------- Niet gescrapet ---------------- */

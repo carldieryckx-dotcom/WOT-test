@@ -1,6 +1,6 @@
 {
   "_fixture": "TESTDATA",
-  "_note": "Kleine testset voor /jobs (JOBS.md). Niet de echte joblijst: die staat alleen op de server, buiten de repo. De VDAB- en PULPE-items komen uit de voorbeelden in issue #23; de items met example.invalid zijn verzonnen.",
+  "_note": "Kleine testset voor /jobs (JOBS.md). Niet de echte joblijst: die staat alleen op de server, buiten de repo. De VDAB- en PULPE-items komen uit de voorbeelden in issue #23; de items met example.invalid zijn verzonnen (ook de toerisme-snippet).",
   "scraped_at": "2026-11-30T13:25:54+01:00",
   "origin": {
     "city": "Kortrijk",
@@ -34,7 +34,9 @@
       "source": "VDAB",
       "url": "https://www.vdab.be/vindeenjob/vacatures/75127757/allround-administratief-medewerker",
       "date_posted": "2026-11-26T01:43:34+01:00",
-      "scraped_at": "2026-11-30T13:25:54+01:00"
+      "scraped_at": "2026-11-30T13:25:54+01:00",
+      "toerisme": false,
+      "toerisme_snippet": null
     },
     {
       "id": "vdab-75041825",
@@ -47,7 +49,9 @@
       "source": "VDAB",
       "url": "https://www.vdab.be/vindeenjob/vacatures/75041825/administratief-bediende",
       "date_posted": "2026-11-13T03:03:52+01:00",
-      "scraped_at": "2026-11-30T13:25:54+01:00"
+      "scraped_at": "2026-11-30T13:25:54+01:00",
+      "toerisme": false,
+      "toerisme_snippet": null
     },
     {
       "id": "test-onthaal-izegem",
@@ -60,7 +64,9 @@
       "source": "Testbron",
       "url": "https://example.invalid/jobs/onthaal-izegem",
       "date_posted": null,
-      "scraped_at": "2026-11-30T13:25:54+01:00"
+      "scraped_at": "2026-11-30T13:25:54+01:00",
+      "toerisme": true,
+      "toerisme_snippet": "Ervaring in een reisbureau of toeristische dienst is een troef (testdata)."
     },
     {
       "id": "vdab-75148986",
@@ -73,7 +79,9 @@
       "source": "VDAB",
       "url": "https://www.vdab.be/vindeenjob/vacatures/75148986/technisch-accountmanager-bedrijfswagen-32-verlofdagen-reg",
       "date_posted": "2026-11-28T12:59:54+01:00",
-      "scraped_at": "2026-11-30T13:25:54+01:00"
+      "scraped_at": "2026-11-30T13:25:54+01:00",
+      "toerisme": false,
+      "toerisme_snippet": null
     },
     {
       "id": "vdab-75094280",
@@ -86,7 +94,9 @@
       "source": "VDAB",
       "url": "https://www.vdab.be/vindeenjob/vacatures/75094280/internal-accountmanager",
       "date_posted": "2026-11-20T15:56:53+01:00",
-      "scraped_at": "2026-11-30T13:25:54+01:00"
+      "scraped_at": "2026-11-30T13:25:54+01:00",
+      "toerisme": false,
+      "toerisme_snippet": null
     },
     {
       "id": "test-sales-menen",
@@ -99,7 +109,9 @@
       "source": "Testbron",
       "url": "https://example.invalid/jobs/sales-menen",
       "date_posted": "2026-11-29T09:00:00+01:00",
-      "scraped_at": "2026-11-30T13:25:54+01:00"
+      "scraped_at": "2026-11-30T13:25:54+01:00",
+      "toerisme": false,
+      "toerisme_snippet": null
     },
     {
       "id": "brand-pulpe-www-franchise-be",
@@ -112,7 +124,9 @@
       "source": "Franchise.be",
       "url": "https://www.franchise.be/pulpe",
       "date_posted": null,
-      "scraped_at": "2026-11-30T13:25:54+01:00"
+      "scraped_at": "2026-11-30T13:25:54+01:00",
+      "toerisme": false,
+      "toerisme_snippet": null
     },
     {
       "id": "test-franchise-regionaal",
@@ -125,7 +139,9 @@
       "source": "Testbron",
       "url": "https://example.invalid/franchise/testconcept",
       "date_posted": null,
-      "scraped_at": "2026-11-30T13:25:54+01:00"
+      "scraped_at": "2026-11-30T13:25:54+01:00",
+      "toerisme": false,
+      "toerisme_snippet": null
     }
   ]
 }

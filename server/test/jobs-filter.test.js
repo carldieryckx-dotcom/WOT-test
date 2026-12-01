@@ -3,8 +3,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  DEFAULT_FILTERS, cleanJobs, countByCategory, distinct, filterJobs, filtersToHash, parseFilters, sortJobs, townOptions,
+  DEFAULT_FILTERS, cleanJobs, countByCategory, countTourism, distinct, filterJobs, filtersToHash, parseFilters, sortJobs, townOptions,
 } from '../../jobs/filter.js';
+import { esc, tourismBadge, tourismWhy } from '../../jobs/render.js';
 
 const data = JSON.parse(readFileSync(new URL('./fixtures/jobs-sample.json', import.meta.url), 'utf8'));
 const jobs = cleanJobs(data.jobs);
@@ -57,4 +58,37 @@ test('filters survive a round trip through the URL hash', () => {
   assert.equal(filtersToHash(DEFAULT_FILTERS), '');
   assert.deepEqual(parseFilters('#cat=retail&km=99&sort=x'), DEFAULT_FILTERS); // ongeldig -> standaard, km begrensd
   assert.equal(parseFilters('#km=-3').km, 0);
+});
+
+test('tourism toggle: default off = all jobs, on = only toerisme: true, via #toerisme=1', () => {
+  assert.equal(DEFAULT_FILTERS.toerisme, false);
+  assert.equal(filterJobs(jobs, f({})).length, 8);
+  assert.deepEqual(ids(filterJobs(jobs, f({ toerisme: true }))), ['test-onthaal-izegem']);
+  assert.equal(countTourism(jobs), 1);
+  assert.equal(filterJobs(jobs, f({ toerisme: true, cat: 'sales' })).length, 0);
+  // missing field (old feed) or non-boolean "true" never counts
+  assert.equal(filterJobs([{ title: 'a', url: 'https://a' }, { title: 'b', url: 'https://b', toerisme: 'true' }], f({ toerisme: true })).length, 0);
+
+  assert.equal(filtersToHash(f({ toerisme: true })), '#toerisme=1');
+  assert.equal(parseFilters('#toerisme=1').toerisme, true);
+  assert.equal(parseFilters('#toerisme=0').toerisme, false);
+  assert.equal(parseFilters('#toerisme=ja').toerisme, false);
+  const want = f({ toerisme: true, cat: 'administratie', km: 12 });
+  assert.deepEqual(parseFilters(filtersToHash(want)), want);
+});
+
+test('tourism badge and snippet render escaped', () => {
+  assert.equal(tourismBadge({ toerisme: false, toerisme_snippet: null }), '');
+  assert.equal(tourismBadge({ toerisme: 'true' }), '');
+  assert.equal(tourismWhy({ toerisme: true, toerisme_snippet: null }), '');
+  const evil = { toerisme: true, toerisme_snippet: '<img src=x onerror=alert(1)> "hotel" & \'reis\'' };
+  const badge = tourismBadge(evil);
+  assert.match(badge, /class="tag toerisme"/);
+  assert.match(badge, />Toerisme</);
+  assert.doesNotMatch(badge, /<img|"hotel"/);
+  assert.match(badge, /&lt;img src=x onerror=alert\(1\)&gt; &quot;hotel&quot; &amp; &#39;reis&#39;/);
+  const why = tourismWhy(evil);
+  assert.doesNotMatch(why, /<img/);
+  assert.match(why, /&lt;img/);
+  assert.equal(esc('<a href="x">'), '&lt;a href=&quot;x&quot;&gt;');
 });
