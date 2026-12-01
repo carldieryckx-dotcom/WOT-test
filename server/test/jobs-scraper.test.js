@@ -126,6 +126,7 @@ test('VDAB: key from bundle, search body, mapping and detail check', () => {
     scraped_at: AT,
     toerisme: false,
     toerisme_snippet: null,
+    toerisme_reden: null,
   });
   assert.deepEqual(validateJob(job), []);
   assert.equal(vdabToJob({ ...r, tewerkstellingsLocatieRegioOfAdres: 'GENT' }, AT).skip, 'locatie');
@@ -174,7 +175,7 @@ test('dedupe on URL and on (title, company, location)', () => {
 });
 
 test('feed counts, validation and CSV escaping', () => {
-  const mk = (o) => ({ id: 'x', title: 'T', company: 'C', location: 'Kortrijk', distance_km: 1, category: 'sales', contract_type: null, source: 'S', url: 'https://x.be', date_posted: null, scraped_at: AT, toerisme: false, toerisme_snippet: null, ...o });
+  const mk = (o) => ({ id: 'x', title: 'T', company: 'C', location: 'Kortrijk', distance_km: 1, category: 'sales', contract_type: null, source: 'S', url: 'https://x.be', date_posted: null, scraped_at: AT, toerisme: false, toerisme_snippet: null, toerisme_reden: null, ...o });
   const feed = buildFeed([mk({ id: 'a' }), mk({ id: 'b', category: 'administratie', distance_km: null })], { scrapedAt: AT });
   assert.deepEqual(feed.counts, { total: 2, administratie: 1, sales: 1, 'horeca-franchise': 0 });
   assert.equal(feed.origin.radius_km, 20);
@@ -191,14 +192,19 @@ test('feed counts, validation and CSV escaping', () => {
   assert.ok(validateJob(mk({ toerisme: 'ja' })).length);
   assert.ok(validateJob(mk({ toerisme_snippet: 'x' })).length);
   assert.ok(validateJob(mk({ toerisme: true, toerisme_snippet: 'x'.repeat(500) })).length);
+  // toerisme_reden (issue #33): one of the reasons, null without toerisme, may be missing in an older feed
+  for (const r of ['ervaring', 'diploma', 'affiniteit', 'hotel']) assert.deepEqual(validateJob(mk({ toerisme: true, toerisme_snippet: 'x', toerisme_reden: r })), [], r);
+  assert.deepEqual(validateJob(mk({ toerisme_reden: undefined })), []);
+  assert.ok(validateJob(mk({ toerisme: true, toerisme_snippet: 'x', toerisme_reden: 'reizen' })).length);
+  assert.ok(validateJob(mk({ toerisme_reden: 'hotel' })).length);
 
   const csv = toCsv([mk({ title: 'Sales, "senior"', company: '=HYPERLINK("x")' })]);
   const [head, row] = csv.trim().split('\n');
-  assert.equal(head, 'id,title,company,location,distance_km,category,contract_type,source,url,date_posted,scraped_at,toerisme,toerisme_snippet');
+  assert.equal(head, 'id,title,company,location,distance_km,category,contract_type,source,url,date_posted,scraped_at,toerisme,toerisme_snippet,toerisme_reden');
   assert.match(row, /"Sales, ""senior"""/);
-  assert.match(row, /,false,$/);
-  const trow = toCsv([mk({ toerisme: true, toerisme_snippet: 'Ervaring in hotel, "reisbureau"' })]).trim().split('\n')[1];
-  assert.match(trow, /,true,"Ervaring in hotel, ""reisbureau"""$/);
+  assert.match(row, /,false,,$/);
+  const trow = toCsv([mk({ toerisme: true, toerisme_snippet: 'Ervaring in hotel, "reisbureau"', toerisme_reden: 'ervaring' })]).trim().split('\n')[1];
+  assert.match(trow, /,true,"Ervaring in hotel, ""reisbureau""",ervaring$/);
   assert.match(row, /"'=HYPERLINK\(""x""\)"/);
 });
 

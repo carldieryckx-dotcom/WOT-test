@@ -36,7 +36,8 @@
       "date_posted": "2026-11-26T01:43:34+01:00",
       "scraped_at": "2026-11-30T13:25:54+01:00",
       "toerisme": false,
-      "toerisme_snippet": null
+      "toerisme_snippet": null,
+      "toerisme_reden": null
     },
     {
       "id": "vdab-75041825",
@@ -51,7 +52,8 @@
       "date_posted": "2026-11-13T03:03:52+01:00",
       "scraped_at": "2026-11-30T13:25:54+01:00",
       "toerisme": false,
-      "toerisme_snippet": null
+      "toerisme_snippet": null,
+      "toerisme_reden": null
     },
     {
       "id": "test-onthaal-izegem",
@@ -66,7 +68,8 @@
       "date_posted": null,
       "scraped_at": "2026-11-30T13:25:54+01:00",
       "toerisme": true,
-      "toerisme_snippet": "Ervaring in een reisbureau of toeristische dienst is een troef (testdata)."
+      "toerisme_snippet": "Ervaring in een reisbureau of toeristische dienst is een troef (testdata).",
+      "toerisme_reden": "ervaring"
     },
     {
       "id": "vdab-75148986",
@@ -81,7 +84,8 @@
       "date_posted": "2026-11-28T12:59:54+01:00",
       "scraped_at": "2026-11-30T13:25:54+01:00",
       "toerisme": false,
-      "toerisme_snippet": null
+      "toerisme_snippet": null,
+      "toerisme_reden": null
     },
     {
       "id": "vdab-75094280",
@@ -96,7 +100,8 @@
       "date_posted": "2026-11-20T15:56:53+01:00",
       "scraped_at": "2026-11-30T13:25:54+01:00",
       "toerisme": false,
-      "toerisme_snippet": null
+      "toerisme_snippet": null,
+      "toerisme_reden": null
     },
     {
       "id": "test-sales-menen",
@@ -111,7 +116,8 @@
       "date_posted": "2026-11-29T09:00:00+01:00",
       "scraped_at": "2026-11-30T13:25:54+01:00",
       "toerisme": false,
-      "toerisme_snippet": null
+      "toerisme_snippet": null,
+      "toerisme_reden": null
     },
     {
       "id": "brand-pulpe-www-franchise-be",
@@ -126,7 +132,8 @@
       "date_posted": null,
       "scraped_at": "2026-11-30T13:25:54+01:00",
       "toerisme": false,
-      "toerisme_snippet": null
+      "toerisme_snippet": null,
+      "toerisme_reden": null
     },
     {
       "id": "test-franchise-regionaal",
@@ -141,7 +148,8 @@
       "date_posted": null,
       "scraped_at": "2026-11-30T13:25:54+01:00",
       "toerisme": false,
-      "toerisme_snippet": null
+      "toerisme_snippet": null,
+      "toerisme_reden": null
     }
   ]
 }
