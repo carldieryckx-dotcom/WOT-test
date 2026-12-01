@@ -54,7 +54,7 @@ export function filtersToHash(f) {
  * Past de filters toe.
  * - cat: exacte categorie; town: exacte gemeente (location)
  * - km: maximale afstand; jobs zonder afstand (regionaal) alleen als `regional` aan staat
- * - toerisme: alleen jobs met `toerisme: true` (gevraagde ervaring in toerisme)
+ * - toerisme: alleen jobs met `toerisme: true` (ervaring, diploma, affiniteit of hoteljob)
  * - q: zoekt in titel en bedrijf (accentongevoelig); contract en source: exact
  */
 export function filterJobs(jobs, f = DEFAULT_FILTERS) {
@@ -115,7 +115,7 @@ export function countByCategory(jobs) {
   return out;
 }
 
-/** Aantal jobs met gevraagde ervaring in toerisme. */
+/** Aantal jobs met toerisme-vlag. */
 export function countTourism(jobs) {
   return jobs.filter((j) => j.toerisme === true).length;
 }

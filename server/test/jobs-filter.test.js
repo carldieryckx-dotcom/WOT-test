@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import {
   DEFAULT_FILTERS, cleanJobs, countByCategory, countTourism, distinct, filterJobs, filtersToHash, parseFilters, sortJobs, townOptions,
 } from '../../jobs/filter.js';
-import { esc, tourismBadge, tourismWhy } from '../../jobs/render.js';
+import { esc, tourismBadge, tourismReason, tourismWhy } from '../../jobs/render.js';
 
 const data = JSON.parse(readFileSync(new URL('./fixtures/jobs-sample.json', import.meta.url), 'utf8'));
 const jobs = cleanJobs(data.jobs);
@@ -115,4 +115,22 @@ test('tourism badge and snippet render escaped', () => {
   assert.doesNotMatch(why, /<img/);
   assert.match(why, /&lt;img/);
   assert.equal(esc('<a href="x">'), '&lt;a href=&quot;x&quot;&gt;');
+});
+
+test('tourism reason (issue #33) on badge and snippet; missing or unknown reason (older feed) is tolerated', () => {
+  for (const r of ['ervaring', 'diploma', 'affiniteit', 'hotel']) {
+    const j = { toerisme: true, toerisme_snippet: 'Titel: Hotel receptionist', toerisme_reden: r };
+    assert.equal(tourismReason(j), r);
+    assert.match(tourismBadge(j), new RegExp(`>Toerisme · ${r}<`));
+    assert.match(tourismWhy(j), new RegExp(`Toerisme \\(${r}\\):`));
+  }
+  const old = { toerisme: true, toerisme_snippet: 'Ervaring in het toerisme' };
+  assert.equal(tourismReason(old), '');
+  assert.match(tourismBadge(old), />Toerisme</);
+  assert.match(tourismWhy(old), />Toerisme:</);
+  const evil = { toerisme: true, toerisme_snippet: 'x', toerisme_reden: '<img src=x>' };
+  assert.equal(tourismReason(evil), '');
+  assert.doesNotMatch(tourismBadge(evil) + tourismWhy(evil), /<img/);
+  assert.equal(tourismReason({ toerisme: true, toerisme_reden: 'toString' }), '');
+  assert.equal(tourismBadge({ toerisme: false, toerisme_reden: 'hotel' }), '');
 });

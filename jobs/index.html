@@ -47,7 +47,7 @@
           </label>
           <label class="grow">Zoeken <input name="q" type="search" placeholder="Titel of bedrijf" autocomplete="off" /></label>
           <label class="check"><input name="regional" type="checkbox" checked /> Regionaal (zonder vaste plaats)</label>
-          <label class="check"><input name="toerisme" type="checkbox" /> Alleen ervaring toerisme <span class="muted" id="toerisme-count"></span></label>
+          <label class="check"><input name="toerisme" type="checkbox" /> Alleen toerisme <span class="muted" id="toerisme-count"></span></label>
           <div class="reset"><button class="btn btn-ghost btn-small" id="reset" type="button">Wis filters</button></div>
         </form>
         <ul class="jobs" id="jobs"></ul>
@@ -60,7 +60,7 @@
         <ul>
           <li id="method">Afstand hemelsbreed (haversine) vanaf het stadscentrum van Kortrijk.</li>
           <li>Regionale franchise-opportuniteiten zonder vaste plaats hebben geen afstand.</li>
-          <li>„Toerisme” markeert jobs die ervaring of een achtergrond in toerisme vragen (automatisch herkend in titel en vacaturetekst, niet foutloos).</li>
+          <li>„Toerisme” markeert jobs die ervaring, een diploma of affiniteit in toerisme vragen, of een hoteljob zijn; de reden staat op de badge (automatisch herkend in titel, werkgever en vacaturetekst, niet foutloos).</li>
           <li>Links openen de vacature bij de bron; deze pagina bewaart niets.</li>
         </ul>
         <details class="sources" id="sources-box" hidden>
@@ -73,6 +73,6 @@
 
   <footer class="wrap foot">Privé · enkel zichtbaar voor jou</footer>
 
-  <script type="module" src="app.js?v=3"></script>
+  <script type="module" src="app.js?v=4"></script>
 </body>
 </html>

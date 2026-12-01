@@ -1,6 +1,7 @@
 // Shared helpers for the /jobs feed (JOBS.md): distance, dates, dedupe, CSV.
 
 import { CATEGORIES, normalize } from './classify.js';
+import { REASONS as TOURISM_REASONS } from './tourism.js';
 
 export const ORIGIN = Object.freeze({
   city: 'Kortrijk',
@@ -77,7 +78,7 @@ export function dedupe(jobs) {
   return out;
 }
 
-export const JOB_FIELDS = ['id', 'title', 'company', 'location', 'distance_km', 'category', 'contract_type', 'source', 'url', 'date_posted', 'scraped_at', 'toerisme', 'toerisme_snippet'];
+export const JOB_FIELDS = ['id', 'title', 'company', 'location', 'distance_km', 'category', 'contract_type', 'source', 'url', 'date_posted', 'scraped_at', 'toerisme', 'toerisme_snippet', 'toerisme_reden'];
 
 /** Max. length of `toerisme_snippet` (a short explanation, never the full vacancy text). */
 export const SNIPPET_LIMIT = 200;
@@ -98,6 +99,11 @@ export function validateJob(j) {
   if (typeof j.toerisme !== 'boolean') errs.push('toerisme moet true of false zijn');
   if (!(j.toerisme_snippet === null || (typeof j.toerisme_snippet === 'string' && j.toerisme_snippet.length <= SNIPPET_LIMIT))) errs.push('toerisme_snippet moet korte tekst of null zijn');
   if (j.toerisme === false && j.toerisme_snippet !== null) errs.push('toerisme_snippet hoort null te zijn zonder toerisme');
+  // toerisme_reden (issue #33): optional for older feeds; when present one of TOURISM_REASONS, or null without toerisme.
+  if (j.toerisme_reden !== undefined) {
+    if (!(j.toerisme_reden === null || TOURISM_REASONS.includes(j.toerisme_reden))) errs.push('toerisme_reden ongeldig');
+    if (j.toerisme === false && j.toerisme_reden !== null) errs.push('toerisme_reden hoort null te zijn zonder toerisme');
+  }
   return errs;
 }
 
