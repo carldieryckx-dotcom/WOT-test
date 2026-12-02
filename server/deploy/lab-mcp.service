@@ -1,0 +1,54 @@
+# /etc/systemd/system/lab-mcp.service
+# Lab-pagina (carldrx.io/lab) + MCP-connector (carldrx.io/mcp/<geheim>). Los van marathon.service.
+# Installeren (zie LAB.md):
+#   sudo useradd --system --no-create-home --shell /usr/sbin/nologin lab
+#   sudo cp /var/www/mijnsite/server/deploy/lab-mcp.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now lab-mcp
+[Unit]
+Description=Lab-pagina en MCP-connector (carldrx.io/lab, /mcp)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lab
+Group=lab
+WorkingDirectory=/var/www/mijnsite/server
+# Bevat LAB_MCP_SECRET (chmod 600, eigenaar root); zie deploy/lab-mcp.env.example
+EnvironmentFile=/etc/lab-mcp.env
+Environment=NODE_ENV=production
+Environment=LAB_DATA_DIR=/var/lib/lab
+Environment=LAB_HOST=127.0.0.1
+Environment=LAB_PORT=8789
+ExecStart=/usr/bin/node src/lab/index.js
+Restart=on-failure
+RestartSec=3
+
+# /var/lib/lab wordt door systemd aangemaakt, eigenaar lab, mode 0700
+StateDirectory=lab
+StateDirectoryMode=0700
+
+# Afscherming (zelfde als marathon.service, plus wat strenger waar het kan)
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

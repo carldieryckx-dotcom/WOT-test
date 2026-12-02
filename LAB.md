@@ -1,0 +1,66 @@
+# Lab: carldrx.io/lab
+
+Een experimentele, minimalistische pagina met één tekst, die Carl vanuit de Claude-app vult via een eigen MCP-connector.
+
+- **Pagina:** `https://carldrx.io/lab` toont één tekstblok, gecentreerd, als platte tekst (HTML en markdown worden niet uitgevoerd, regeleinden blijven). Geen scripts, geen externe requests, licht/donker volgt `prefers-color-scheme`. Publiek leesbaar maar niet indexeerbaar (`X-Robots-Tag`, `<meta name="robots">`, `Cache-Control: no-store`) en er linkt niets naartoe. Geen tekst: een rustig streepje.
+- **Connector:** `https://carldrx.io/mcp/<geheim>` is een MCP-server (Streamable HTTP, JSON-RPC over `POST`, antwoord in `application/json`) met twee tools:
+  - `set_text(text)`: vervangt de tekst; lege string wist de pagina.
+  - `get_text()`: geeft de huidige tekst terug.
+- **Opslag:** één bestand `${LAB_DATA_DIR:-/var/lib/lab}/text.txt`, buiten de repo en de webroot, atomair geschreven (tijdelijk bestand + rename).
+- **Regels voor de tekst:** maximaal **2000 Unicode-tekens** (code points, dus een emoji telt als 1; geen bytes). Control characters behalve regeleinde en tab worden verwijderd, de uiteinden getrimd. Te lang: de tool geeft een foutmelding en er verandert niets.
+
+## Code
+
+| Bestand | Wat |
+| --- | --- |
+| `server/src/lab/index.js` | startpunt, `127.0.0.1:8789` (systemd: `lab-mcp.service`) |
+| `server/src/lab/app.js` | HTTP: routes, geheim, rate limit, body-limiet, logging |
+| `server/src/lab/mcp.js` | MCP/JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`, notificaties |
+| `server/src/lab/page.js` | HTML-template met inline CSS en escaping |
+| `server/src/lab/store.js` | lezen/schrijven van `text.txt` |
+| `server/test/lab.test.js` | tests (dummy-geheim, tijdelijke map) |
+
+Gebruikt alleen Node 22 zelf, geen extra dependencies, en raakt de marathon-API (8788) niet.
+
+## Beveiliging
+
+- Het geheim staat alleen in `/etc/lab-mcp.env` als `LAB_MCP_SECRET` (min. 32 URL-veilige tekens; `openssl rand -hex 32`). Zonder of met een te kort geheim start de service niet.
+- Vergelijking in constante tijd (SHA-256 van beide kanten + `timingSafeEqual`).
+- Fout of ontbrekend geheim onder `/mcp`: dezelfde `404` als een onbekende pagina (geen `401`, dus niets verraadt dat de route bestaat). Met het juiste geheim: `GET`/`DELETE` geven `405`, alleen `POST` met `application/json`.
+- Als alternatief werkt ook `POST /mcp` met `Authorization: Bearer <geheim>` (voor als vaste headers later beschikbaar zijn).
+- Logs bevatten nooit het URL of het pad, alleen bv. `lab-mcp POST mcp 200 tools/call`. Ook Caddy logt deze routes niet (`log_skip`).
+- Rate limit: 60 verzoeken per minuut per IP op `/mcp` (`CF-Connecting-IP`/`X-Forwarded-For` alleen vertrouwd van `127.0.0.1`). Body-limiet 16 KB.
+- Geen CORS-headers. Alle MCP-antwoorden: `Cache-Control: no-store`, `X-Robots-Tag: noindex`.
+- Wie het connector-URL kent, kan de tekst op `/lab` aanpassen. Deel het dus niet. Uitgelekt? Nieuw geheim in `/etc/lab-mcp.env`, `sudo systemctl restart lab-mcp`, en de connector in Claude opnieuw toevoegen.
+
+## Connector toevoegen in Claude (Carl)
+
+1. Vraag DRX het volledige connector-URL (`https://carldrx.io/mcp/<geheim>`), via een veilig kanaal, niet op GitHub.
+2. In claude.ai of Claude desktop: **Settings → Connectors → Add custom connector**.
+3. **Naam:** bv. `carldrx lab`. **URL:** het connector-URL. Laat de OAuth-velden (Advanced settings) leeg.
+4. **Add**. In een chat: zet de connector aan via het tools-menu en vraag bv. *"Zet op mijn lab-pagina: Goedemorgen."* Claude roept `set_text` aan; bekijk het resultaat op `https://carldrx.io/lab`.
+
+## Infra (DRX)
+
+1. Gebruiker: `sudo useradd --system --no-create-home --shell /usr/sbin/nologin lab`
+2. Geheim:
+   ```bash
+   sudo install -m 600 -o root -g root /dev/null /etc/lab-mcp.env
+   echo "LAB_MCP_SECRET=$(openssl rand -hex 32)" | sudo tee /etc/lab-mcp.env >/dev/null
+   ```
+3. Service:
+   ```bash
+   sudo cp /var/www/mijnsite/server/deploy/lab-mcp.service /etc/systemd/system/
+   sudo systemctl daemon-reload && sudo systemctl enable --now lab-mcp
+   curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8789/lab          # 200
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8789/mcp/x # 404
+   ```
+4. Caddy: neem de blokken `@lab` en `handle /mcp*` uit `server/deploy/Caddyfile.example` over (vóór de catch-all, zonder `forward_auth`, met `log_skip`; Caddy ≥ 2.8, anders `skip_log`) en `sudo systemctl reload caddy`.
+5. Cloudflare: `/lab` en `/mcp/*` mogen niet achter Access zitten en Claude moet `/mcp/*` kunnen bereiken (geen bot-challenge op dat pad).
+6. `deploy.sh`: na `npm ci --omit=dev` ook `sudo systemctl restart lab-mcp`, met de sudo-regel `carl ALL=(root) NOPASSWD: /usr/bin/systemctl restart lab-mcp`.
+
+## Lokaal
+
+```bash
+cd server && npm run dev:lab     # dummy-geheim, data in server/data/lab (genegeerd door git)
+```
