@@ -1,0 +1,180 @@
+// HTTP layer of the lab service: GET /lab (page) and POST /mcp/<secret> (MCP, Streamable HTTP).
+// Plain node:http, no framework, so it stays fully separate from the marathon API.
+//
+// Security rules (see LAB.md):
+// - the secret is compared in constant time and never logged; the request URL/path is never logged;
+// - every wrong or missing secret under /mcp gives the same 404 as an unknown page;
+// - rate limit per client IP and a body limit on the MCP route.
+
+import crypto from 'node:crypto';
+import { renderPage, PAGE_HEADERS } from './page.js';
+import { handleMessage } from './mcp.js';
+
+export const MIN_SECRET_LENGTH = 32;
+export const BODY_LIMIT = 16 * 1024;
+export const RATE_LIMIT = 60; // requests per window per IP on /mcp
+export const RATE_WINDOW_MS = 60_000;
+
+/** Validates the configuration; throws (without echoing the secret) when it is unusable. */
+export function loadConfig(env = process.env) {
+  const secret = env.LAB_MCP_SECRET ?? '';
+  if (secret.length < MIN_SECRET_LENGTH) {
+    throw new Error(`LAB_MCP_SECRET ontbreekt of is korter dan ${MIN_SECRET_LENGTH} tekens; de lab-service start niet.`);
+  }
+  if (!/^[A-Za-z0-9._~-]+$/.test(secret)) {
+    throw new Error('LAB_MCP_SECRET mag alleen URL-veilige tekens bevatten (A-Z a-z 0-9 . _ ~ -), bv. openssl rand -hex 32.');
+  }
+  return {
+    secret,
+    dataDir: env.LAB_DATA_DIR || '/var/lib/lab',
+    port: Number(env.LAB_PORT || 8789),
+    host: env.LAB_HOST || '127.0.0.1',
+  };
+}
+
+const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest();
+/** Constant-time comparison: hash both sides so the buffers always have equal length. */
+const secretMatches = (expectedHash, given) => given != null && crypto.timingSafeEqual(expectedHash, sha256(given));
+
+const MCP_HEADERS = { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex', 'X-Content-Type-Options': 'nosniff' };
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
+function send(res, status, headers = {}, body = '') {
+  res.writeHead(status, { ...MCP_HEADERS, ...headers });
+  res.end(body);
+}
+const sendJson = (res, status, obj) => send(res, status, { 'Content-Type': 'application/json' }, JSON.stringify(obj));
+const notFound = (res) => send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
+
+/** Client IP; proxy headers are only trusted when the connection comes from Caddy on loopback. */
+function clientIp(req) {
+  const addr = req.socket.remoteAddress || 'unknown';
+  if (!LOOPBACK.has(addr)) return addr;
+  const cf = req.headers['cf-connecting-ip'];
+  if (typeof cf === 'string' && cf.trim()) return cf.trim();
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) return xff.split(',')[0].trim();
+  return addr;
+}
+
+function createRateLimiter(limit, windowMs, now) {
+  const hits = new Map();
+  return (key) => {
+    const t = now();
+    let entry = hits.get(key);
+    if (!entry || t - entry.start >= windowMs) {
+      if (hits.size > 10_000) for (const [k, v] of hits) if (t - v.start >= windowMs) hits.delete(k);
+      entry = { start: t, count: 0 };
+      hits.set(key, entry);
+    }
+    entry.count += 1;
+    return entry.count <= limit;
+  };
+}
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const declared = Number(req.headers['content-length']);
+    if (declared > limit) return reject(Object.assign(new Error('too large'), { status: 413 }));
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(Object.assign(new Error('too large'), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+/**
+ * Builds the request handler.
+ * @param {{secret: string, store: ReturnType<import('./store.js').createStore>, log?: (line: string) => void, now?: () => number}} opts
+ */
+export function createLabHandler({ secret, store, log = (line) => console.log(line), now = () => Date.now() }) {
+  const secretHash = sha256(secret);
+  const allow = createRateLimiter(RATE_LIMIT, RATE_WINDOW_MS, now);
+
+  async function handleMcp(req, res) {
+    if (!allow(clientIp(req))) return send(res, 429, { 'Retry-After': '60', 'Content-Type': 'text/plain; charset=utf-8' }, 'Too many requests');
+
+    const [pathname] = (req.url || '').split('?');
+    const rest = pathname === '/mcp' ? null : pathname.slice('/mcp/'.length).replace(/\/$/, '');
+    let authorized = false;
+    if (rest === null) {
+      const auth = req.headers.authorization;
+      const m = typeof auth === 'string' ? /^Bearer\s+(\S+)\s*$/i.exec(auth) : null;
+      authorized = secretMatches(secretHash, m ? m[1] : null);
+    } else {
+      authorized = !rest.includes('/') && secretMatches(secretHash, rest);
+    }
+    if (!authorized) return notFound(res);
+
+    if (req.method !== 'POST') return send(res, 405, { Allow: 'POST' });
+    const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (type !== 'application/json') return sendJson(res, 415, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Content-Type must be application/json' } });
+
+    let raw;
+    try {
+      raw = await readBody(req, BODY_LIMIT);
+    } catch (err) {
+      return sendJson(res, err.status || 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Request body too large' } });
+    }
+    let payload;
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      return sendJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+    }
+
+    const batch = Array.isArray(payload);
+    const messages = batch ? payload : [payload];
+    if (messages.length === 0 || messages.length > 20) {
+      return sendJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
+    }
+    res.rpcMethods = messages.map((m) => (typeof m?.method === 'string' ? m.method.slice(0, 64) : '-')).join(',');
+    const responses = [];
+    for (const msg of messages) {
+      const answer = await handleMessage(store, msg);
+      if (answer) responses.push(answer);
+    }
+    if (responses.length === 0) return send(res, 202); // only notifications/responses
+    return sendJson(res, 200, batch ? responses : responses[0]);
+  }
+
+  async function handlePage(req, res) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { ...PAGE_HEADERS, Allow: 'GET, HEAD' });
+    let text = '';
+    try {
+      text = await store.read();
+    } catch {
+      text = ''; // unreadable file: show the calm empty state, not an error
+    }
+    const html = renderPage(text);
+    res.writeHead(200, { ...PAGE_HEADERS, 'Content-Length': Buffer.byteLength(html) });
+    res.end(req.method === 'HEAD' ? undefined : html);
+  }
+
+  return async function handler(req, res) {
+    const [pathname] = (req.url || '').split('?');
+    const isMcp = pathname === '/mcp' || pathname.startsWith('/mcp/');
+    // Never log the URL or path (it contains the secret); only method, status and JSON-RPC method.
+    res.on('finish', () => {
+      const route = isMcp ? 'mcp' : pathname === '/lab' || pathname === '/lab/' ? 'lab' : 'other';
+      log(`lab-mcp ${req.method} ${route} ${res.statusCode}${res.rpcMethods ? ` ${res.rpcMethods}` : ''}`);
+    });
+    try {
+      if (isMcp) return await handleMcp(req, res);
+      if (pathname === '/lab' || pathname === '/lab/') return await handlePage(req, res);
+      return notFound(res);
+    } catch {
+      if (!res.headersSent) send(res, 500, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Internal error');
+      else res.destroy();
+    }
+  };
+}
