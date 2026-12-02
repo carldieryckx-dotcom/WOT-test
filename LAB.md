@@ -3,7 +3,7 @@
 Een experimentele, minimalistische pagina met één tekst, die Carl vanuit de Claude-app vult via een eigen MCP-connector.
 
 - **Pagina:** `https://carldrx.io/lab` toont één tekstblok, gecentreerd, als platte tekst (HTML en markdown worden niet uitgevoerd, regeleinden blijven). Geen externe scripts of requests, licht/donker volgt `prefers-color-scheme`. Publiek leesbaar maar niet indexeerbaar (`X-Robots-Tag`, `<meta name="robots">`, `Cache-Control: no-store`) en er linkt niets naartoe. Geen tekst: een rustig streepje.
-- **Beweeg (iPhone):** `https://carldrx.io/lab/beweeg` (ook `/lab/beweeg/`) toont dezelfde tekst groot en wit op zwart, en laat hem links/rechts meebewegen met de kanteling van de telefoon. Zie [Beweeg](#beweeg-iphone).
+- **Beweeg (iPhone als afstandsbediening):** `https://carldrx.io/lab/beweeg` (ook `/lab/beweeg/`) toont dezelfde tekst groot, wit op zwart en stil. Kantel je de iPhone, dan beweegt de tekst op `/lab` (bv. open op de laptop) live mee naar links/rechts. Zie [Beweeg](#beweeg-iphone-als-afstandsbediening).
 - **Connector:** `https://carldrx.io/mcp/<geheim>` is een MCP-server (Streamable HTTP, JSON-RPC over `POST`, antwoord in `application/json`) met twee tools:
   - `set_text(text)`: vervangt de tekst; lege string wist de pagina.
   - `get_text()`: geeft de huidige tekst terug.
@@ -19,14 +19,18 @@ Een experimentele, minimalistische pagina met één tekst, die Carl vanuit de Cl
   event: text
   data: {"text":"Goedemorgen\nwereld"}
 
+  event: tilt
+  data: {"gamma":12.3}
+
   : ping
   ```
-  Het eerste event na elke (her)verbinding is de huidige tekst (`""` = lege pagina); daarna één `text`-event per geslaagde `set_text`. De JSON staat op één regel; `<`, `>` en `&` staan erin als `\u003c`, `\u003e`, `\u0026`. Elke 25 s een `: ping`-comment, zodat Cloudflare (idle-timeout 100 s) de verbinding openhoudt.
+  Het eerste event na elke (her)verbinding is de huidige tekst (`""` = lege pagina); daarna één `text`-event per geslaagde `set_text`. Daarnaast `tilt`-events van de iPhone-afstandsbediening (zie [Beweeg](#beweeg-iphone-als-afstandsbediening)): `gamma` in graden, begrensd tot [-90, 90], 1 decimaal; niet opnieuw gestuurd bij (her)verbinden. Clients die `tilt` negeren, blijven gewoon werken. De JSON staat op één regel; `<`, `>` en `&` staan erin als `\u003c`, `\u003e`, `\u0026`. Elke 25 s een `: ping`-comment, zodat Cloudflare (idle-timeout 100 s) de verbinding openhoudt.
 - Headers: `text/event-stream; charset=utf-8`, `Cache-Control: no-store`, `X-Robots-Tag: noindex`, `Connection: keep-alive`, `X-Accel-Buffering: no`.
 - Maximaal 50 gelijktijdige streams; daarboven `503` met `Retry-After: 30`. Een client die wegvalt, geeft zijn plek meteen vrij; een client die niet bijhoudt (>64 KB in de wachtrij), wordt afgesloten. Alleen `GET` (`HEAD`/`POST` → `405`).
 - `GET /lab/text` geeft `{"text":"..."}` (`no-store`, `noindex`): de terugvaloptie voor de pagina.
 - De pagina heeft één klein inline script (`EventSource('/lab/events')`) dat de tekst via `textContent` zet, nooit als HTML (met het typmachine-effect, zie hieronder). Valt de stream definitief weg (bv. `503`) of faalt hij drie keer na elkaar, dan pollt de pagina elke 8 s `/lab/text` en probeert ze na 30 s opnieuw SSE; zodra SSE weer werkt, stopt het pollen.
 - CSP van `/lab`: `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-<per response>'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. Het script draait via een nonce die per response nieuw is, dus geen `'unsafe-inline'` voor scripts.
+- **Kanteling op `/lab`:** het script luistert op dezelfde `EventSource` ook naar `tilt` en verschuift het tekstblok (`<main>`) met `translate3d`: `gamma × 5` px, low-pass (`0.8 × vorige + 0.2 × doel`), in `requestAnimationFrame`, begrensd zodat de tekst op het scherm blijft. Alleen de `transform` verandert; de typmachine en `textContent` blijven ongemoeid. Ongeveer 1 s geen `tilt`: rustig terugveren naar het midden (ease-out, geen sprong), daarna stopt de animatielus. `prefers-reduced-motion`: geen verschuiving.
 - Logs: `lab-mcp GET events 200` (één regel per stream, bij het sluiten) en `lab-mcp GET text 200`.
 
 ## Typmachine-effect
@@ -40,31 +44,50 @@ Een experimentele, minimalistische pagina met één tekst, die Carl vanuit de Cl
 - **`prefers-reduced-motion: reduce`:** geen animatie, geen cursor: de tekst wisselt meteen. Wordt live gecontroleerd bij elke wissel. De vroegere fade is weg.
 - **Code:** de kern zit DOM-vrij in `server/src/lab/typewriter.js` (`createTypewriter`, timers en render geïnjecteerd) en wordt via `toString()` in het inline script gezet (dus nog altijd geen externe scripts, CSP met nonce ongewijzigd). Tests: `server/test/lab-typewriter.test.js`, met een nep-klok en het echte pagina-script tegen een mini-DOM.
 
-## Beweeg (iPhone)
+## Beweeg (iPhone als afstandsbediening)
 
-- **URL:** `https://carldrx.io/lab/beweeg` (of `/lab/beweeg/`). Bedoeld voor iPhone/Safari in portrait. Op de pagina staat alleen de tekst: geen titel, uitleg of nav.
-- **Start:** onderaan één kleine knop `Start`. Tik erop: Safari vraagt toestemming voor beweging en richting (`DeviceOrientationEvent.requestPermission`, kan alleen na een tik). Bij **Sta toe** verdwijnt de knop en beweegt de tekst mee. Geweigerd, fout of geen sensor: knop weg, tekst blijft stil staan, geen melding. Toestemming per bezoek opnieuw; eerder geweigerd in Safari: herlaad de pagina of reset via de Safari-instellingen van de site.
-- **Beweging:** `gamma` (links/rechts kantelen) × 5 px, met een low-pass (`0.8 × vorige + 0.2 × nieuw`) en begrensd zodat de tekst altijd volledig op het scherm blijft. Gerenderd in `requestAnimationFrame` met `translate3d`. De pagina probeert portrait vast te zetten (`screen.orientation.lock`); Safari staat dat meestal niet toe, dat wordt stil genegeerd.
+- **URL:** `https://carldrx.io/lab/beweeg` (of `/lab/beweeg/`). Bedoeld voor iPhone/Safari in portrait. Op de pagina staat alleen de tekst (stil) en, na Start, een klein wit puntje op een dun lijntje: geen titel, uitleg of nav.
+- **Start:** onderaan één kleine knop `Start`. Tik erop: Safari vraagt toestemming voor beweging en richting (`DeviceOrientationEvent.requestPermission`, kan alleen na een tik). Bij **Sta toe** verdwijnt de knop en verschijnt het puntje. Geweigerd, fout of geen sensor: knop weg, geen puntje, geen POST, tekst blijft staan, geen melding. Toestemming per bezoek opnieuw; eerder geweigerd in Safari: herlaad de pagina of reset via de Safari-instellingen van de site.
+- **Puntje (waterpas):** beweegt links/rechts mee met de gefilterde `gamma` (90° = rand van het lijntje). Zo zie je dat de telefoon kanteling oppikt en doorstuurt. De tekst op de telefoon beweegt niet meer.
+- **Verzenden:** `gamma` met een low-pass (`0.8 × vorige + 0.2 × nieuw`), in `requestAnimationFrame` (niet per ruw sensor-event). `POST /lab/tilt` met `{"gamma":<1 decimaal>}` hooguit elke 50 ms (~20/s) zolang de waarde > 0,2° verandert, en minstens elke 250 ms als keepalive (ruim binnen de 1 s waarna `/lab` terugveert). Hooguit 2 verzoeken tegelijk onderweg; mislukte verzoeken worden stil genegeerd.
 - **Tekst:** server-gerenderd bij het laden en daarna elke 30 s opnieuw opgehaald via `GET /lab/text` (geen SSE, geen typmachine), gezet via `textContent`. Lege tekst: een vaag streepje. Mislukt ophalen: de vorige tekst blijft staan.
-- **`prefers-reduced-motion: reduce`:** geen Start-knop, geen sensor, tekst statisch.
+- **`prefers-reduced-motion: reduce`:** geen Start-knop, geen sensor, geen POST, tekst statisch. De pagina probeert portrait vast te zetten (`screen.orientation.lock`); Safari staat dat meestal niet toe, dat wordt stil genegeerd.
 - Zelfde headers en CSP als `/lab` (nonce per response, `connect-src 'self'`, `noindex`, `no-store`). Code: `server/src/lab/beweeg.js`, tests: `server/test/lab-beweeg.test.js`. Log: `lab-mcp GET beweeg 200`.
-- **Caddy:** `/lab/beweeg` en `/lab/beweeg/` staan in de `@lab`-matcher (zie `server/deploy/Caddyfile.example`); zonder die regel valt het pad in de catch-all en geeft het 404.
+
+### `POST /lab/tilt`
+
+- Body: JSON `{"gamma": <number>}`, `Content-Type: application/json` (anders `415`), max. 256 bytes (anders `413`). Geen of ongeldig getal (string, `null`, ontbrekend, kapotte JSON): `400 Bad request`, er wordt niets uitgezonden.
+- `gamma` wordt begrensd tot [-90, 90] en afgerond op 1 decimaal, daarna als `event: tilt` naar alle open `/lab/events`-streams gestuurd. Zelfde waarde als het vorige event binnen 250 ms: niet opnieuw uitgezonden (minder verkeer); daarna wel, als teken dat de afstandsbediening nog leeft.
+- Antwoord `204` zonder body, `Cache-Control: no-store`, `X-Robots-Tag: noindex`, geen CORS-headers. Alleen `POST` (`GET`/`HEAD`/… → `405`, `Allow: POST`).
+- Rate limit: 40 verzoeken per seconde per IP (de iPhone stuurt er ~20), daarboven `429` met `Retry-After: 1`. `CF-Connecting-IP`/`X-Forwarded-For` alleen vertrouwd van `127.0.0.1`, zoals bij `/mcp`.
+- Log: `lab-mcp POST tilt 204` (nooit de body of het pad). Let op: tijdens het kantelen is dat ~20 regels per seconde in de journal.
+- **Afweging: publiek, geen geheim en geen Access.** Dit is een experiment. Wie het pad kent, kan de tekst op een open `/lab` laten schuiven, maar de tekst nooit wijzigen (dat kan alleen via `/mcp/<geheim>`). Niets linkt naar `/lab/tilt` of `/lab/beweeg` en alles is `noindex`. Beperkingen: clamp, rate limit, kleine body en alleen `application/json` (een formulier of `text/plain`-POST van een andere site haalt het niet zonder CORS-preflight, en die staat niet open). Wordt het misbruikt, dan kan er later een gedeeld geheim of Access bij.
+
+### Testen
+
+1. Open `https://carldrx.io/lab` op de laptop en laat het tabblad open.
+2. Open `https://carldrx.io/lab/beweeg` op de iPhone (Safari), tik **Start** en kies **Sta toe**.
+3. Kantel de iPhone links/rechts: het puntje op de telefoon beweegt mee, en de tekst op de laptop schuift live mee.
+4. Leg de iPhone neer of sluit de pagina: na ~1 s veert de tekst op de laptop rustig terug naar het midden.
+
+- **Caddy:** `/lab/beweeg`, `/lab/beweeg/` en `/lab/tilt` staan in de `@lab`-matcher (zie `server/deploy/Caddyfile.example`); zonder die regel valt het pad in de catch-all en geeft het 404 (of 405 van de statische site).
 
 ## Code
 
 | Bestand | Wat |
 | --- | --- |
 | `server/src/lab/index.js` | startpunt, `127.0.0.1:8789` (systemd: `lab-mcp.service`) |
-| `server/src/lab/app.js` | HTTP: routes (`/lab`, `/lab/beweeg`, `/lab/events`, `/lab/text`, `/mcp`), geheim, rate limit, body-limiet, logging |
+| `server/src/lab/app.js` | HTTP: routes (`/lab`, `/lab/beweeg`, `/lab/events`, `/lab/text`, `/lab/tilt`, `/mcp`), geheim, rate limits, body-limieten, logging |
 | `server/src/lab/mcp.js` | MCP/JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`, notificaties |
 | `server/src/lab/page.js` | HTML-template met inline CSS, escaping, het live-script en de CSP met nonce |
-| `server/src/lab/beweeg.js` | HTML-template van `/lab/beweeg` (kantelpagina, inline CSS/JS) |
+| `server/src/lab/beweeg.js` | HTML-template van `/lab/beweeg` (iPhone-afstandsbediening, inline CSS/JS) |
 | `server/src/lab/typewriter.js` | typmachine-kern (DOM-vrij, ingevoegd in het live-script) |
-| `server/src/lab/live.js` | SSE-hub voor `/lab/events`: eerste event, broadcast, heartbeat, limiet |
+| `server/src/lab/live.js` | SSE-hub voor `/lab/events`: eerste event, `text`- en `tilt`-broadcast, heartbeat, limiet |
 | `server/src/lab/store.js` | lezen/schrijven van `text.txt` |
 | `server/test/lab.test.js` | tests (dummy-geheim, tijdelijke map) |
 | `server/test/lab-typewriter.test.js` | tests van het typmachine-effect |
 | `server/test/lab-beweeg.test.js` | tests van `/lab/beweeg` (HTTP + script tegen een nep-DOM) |
+| `server/test/lab-tilt.test.js` | tests van `POST /lab/tilt`, `event: tilt` en de verschuiving op `/lab` |
 
 Gebruikt alleen Node 22 zelf, geen extra dependencies, en raakt de marathon-API (8788) niet.
 
@@ -101,8 +124,8 @@ Gebruikt alleen Node 22 zelf, geen extra dependencies, en raakt de marathon-API 
    curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8789/lab          # 200
    curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8789/mcp/x # 404
    ```
-4. Caddy: neem de blokken `@lab`, `@labEvents` (met `flush_interval -1`, anders buffert Caddy de stream) en `handle /mcp*` uit `server/deploy/Caddyfile.example` over (vóór de catch-all, zonder `forward_auth`, met `log_skip`; Caddy ≥ 2.8, anders `skip_log`) en `sudo systemctl reload caddy`.
-5. Cloudflare: `/lab`, `/lab/beweeg`, `/lab/events`, `/lab/text` en `/mcp/*` mogen niet achter Access zitten en Claude moet `/mcp/*` kunnen bereiken (geen bot-challenge op dat pad).
+4. Caddy: neem de blokken `@lab` (met `/lab/tilt`), `@labEvents` (met `flush_interval -1`, anders buffert Caddy de stream) en `handle /mcp*` uit `server/deploy/Caddyfile.example` over (vóór de catch-all, zonder `forward_auth`, met `log_skip`; Caddy ≥ 2.8, anders `skip_log`) en `sudo systemctl reload caddy`.
+5. Cloudflare: `/lab`, `/lab/beweeg`, `/lab/events`, `/lab/text`, `/lab/tilt` en `/mcp/*` mogen niet achter Access zitten en Claude moet `/mcp/*` kunnen bereiken (geen bot-challenge op dat pad).
 6. `deploy.sh`: na `npm ci --omit=dev` ook `sudo systemctl restart lab-mcp`, met de sudo-regel `carl ALL=(root) NOPASSWD: /usr/bin/systemctl restart lab-mcp`.
 
 ## Lokaal

@@ -31,8 +31,9 @@ carldrx.io {
 	# Publiek (geen Cloudflare Access, geen forward_auth): het geheim zit in het pad of in een Bearer-header.
 	# Voor een bestaande, live config: voeg ENKEL deze drie blokken toe (vóór de catch-all handle).
 	# Het pad /mcp/<geheim> bevat het geheim: zet GEEN access-log aan voor deze routes (zie log_skip).
-	# /lab/beweeg(/): kantelpagina voor iPhone, gewone HTML zoals /lab (geen flush_interval).
-	@lab path /lab /lab/ /lab/beweeg /lab/beweeg/ /lab/text
+	# /lab/beweeg(/): iPhone-afstandsbediening, gewone HTML zoals /lab (geen flush_interval).
+	# /lab/tilt: POST van de iPhone (kanteling, ~20/s), publiek zonder Access; clamp, rate limit en body-limiet in de service.
+	@lab path /lab /lab/ /lab/beweeg /lab/beweeg/ /lab/text /lab/tilt
 	handle @lab {
 		log_skip
 		reverse_proxy 127.0.0.1:8789

@@ -1,5 +1,6 @@
 // HTTP layer of the lab service: GET /lab (page), GET /lab/beweeg (tilt page for iPhone),
-// GET /lab/events (live updates, SSE), GET /lab/text (JSON, polling fallback) and
+// GET /lab/events (live updates, SSE), GET /lab/text (JSON, polling fallback),
+// POST /lab/tilt (iPhone remote: gamma from /lab/beweeg, pushed to /lab as event: tilt) and
 // POST /mcp/<secret> (MCP, Streamable HTTP).
 // Plain node:http, no framework, so it stays fully separate from the marathon API.
 //
@@ -18,6 +19,11 @@ export const MIN_SECRET_LENGTH = 32;
 export const BODY_LIMIT = 16 * 1024;
 export const RATE_LIMIT = 60; // requests per window per IP on /mcp
 export const RATE_WINDOW_MS = 60_000;
+export const TILT_BODY_LIMIT = 256;
+export const TILT_RATE_LIMIT = 40; // requests per second per IP on /lab/tilt (the remote sends ~20/s)
+export const TILT_RATE_WINDOW_MS = 1000;
+/** Same rounded gamma as the previous broadcast is skipped, unless this long ago (liveness tick for /lab). */
+export const TILT_REPEAT_MS = 250;
 
 /** Validates the configuration; throws (without echoing the secret) when it is unusable. */
 export function loadConfig(env = process.env) {
@@ -48,6 +54,7 @@ const LAB_ROUTES = new Map([
   ['/lab/beweeg/', 'beweeg'],
   ['/lab/events', 'events'],
   ['/lab/text', 'text'],
+  ['/lab/tilt', 'tilt'],
 ]);
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
@@ -119,6 +126,8 @@ export function createLabHandler({
 }) {
   const secretHash = sha256(secret);
   const allow = createRateLimiter(RATE_LIMIT, RATE_WINDOW_MS, now);
+  const allowTilt = createRateLimiter(TILT_RATE_LIMIT, TILT_RATE_WINDOW_MS, now);
+  let lastTilt = null; // { gamma, at } of the previous tilt broadcast
   const live = createLiveHub({ read: () => baseStore.read(), maxClients: maxSseClients, heartbeatMs });
   // Every successful write (set_text) is pushed to the open /lab tabs.
   const store = {
@@ -196,6 +205,37 @@ export function createLabHandler({
     return live.connect(req, res);
   }
 
+  // Public on purpose (experiment, see LAB.md): no secret, but clamped, rate limited, tiny body and
+  // only application/json (a cross-site form or text/plain POST cannot reach it without a CORS preflight,
+  // and there are no CORS headers). It can only move the text on /lab, never change it.
+  async function handleTilt(req, res) {
+    const plain = { 'Content-Type': 'text/plain; charset=utf-8' };
+    if (req.method !== 'POST') return send(res, 405, { ...plain, Allow: 'POST' }, 'Method not allowed');
+    if (!allowTilt(clientIp(req))) return send(res, 429, { ...plain, 'Retry-After': '1' }, 'Too many requests');
+    const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (type !== 'application/json') return send(res, 415, plain, 'Content-Type must be application/json');
+    let raw;
+    try {
+      raw = await readBody(req, TILT_BODY_LIMIT);
+    } catch (err) {
+      return send(res, err.status || 400, { ...plain, Connection: 'close' }, 'Request body too large');
+    }
+    let gamma;
+    try {
+      gamma = JSON.parse(raw)?.gamma;
+    } catch {
+      gamma = undefined;
+    }
+    if (typeof gamma !== 'number' || !Number.isFinite(gamma)) return send(res, 400, plain, 'Bad request');
+    gamma = Math.round(Math.max(-90, Math.min(90, gamma)) * 10) / 10 || 0; // clamp, 1 decimal, no -0
+    const t = now();
+    if (!lastTilt || lastTilt.gamma !== gamma || t - lastTilt.at >= TILT_REPEAT_MS) {
+      lastTilt = { gamma, at: t };
+      live.broadcastTilt(gamma);
+    }
+    return send(res, 204);
+  }
+
   async function handleText(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { Allow: 'GET, HEAD' });
     let text = '';
@@ -229,6 +269,7 @@ export function createLabHandler({
       if (route === 'beweeg') return await handlePage(req, res, renderBeweegPage);
       if (route === 'events') return await handleEvents(req, res);
       if (route === 'text') return await handleText(req, res);
+      if (route === 'tilt') return await handleTilt(req, res);
       return notFound(res);
     } catch {
       if (!res.headersSent) send(res, 500, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Internal error');
