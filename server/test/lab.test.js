@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createLabHandler, loadConfig, RATE_LIMIT } from '../src/lab/app.js';
 import { createStore, sanitize, MAX_CHARS } from '../src/lab/store.js';
+import { textEvent } from '../src/lab/live.js';
 
 // Dummy secret, only for tests.
 const SECRET = 'test-lab-secret-0123456789abcdef0123456789';
@@ -85,7 +86,9 @@ test('empty state: /lab gives 200 with noindex, no-store and CSP', async () => {
   assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow, noarchive, nosnippet');
   assert.match(res.headers.get('content-security-policy'), /^default-src 'none'; style-src 'unsafe-inline'/);
   assert.match(html, /<meta name="robots" content="noindex,nofollow">/);
-  assert.doesNotMatch(html, /<script|https?:\/\//);
+  // the only script is the inline live-update script; no external URLs or sources
+  assert.equal(html.match(/<script/g).length, 1);
+  assert.doesNotMatch(html, /https?:\/\/|<script[^>]*\bsrc=/);
   assert.match((await callTool('get_text', {})).content[0].text, /empty/);
 });
 
@@ -104,7 +107,9 @@ test('HTML and <script> come back escaped on /lab', async () => {
   await callTool('set_text', { text: `<script>alert("x")</script> & <b onclick='y'>vet</b>` });
   const { html } = await page();
   assert.ok(html.includes('&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &lt;b onclick=&#39;y&#39;&gt;vet&lt;/b&gt;'));
-  assert.doesNotMatch(html, /<script|<b /);
+  const main = /<main>([\s\S]*?)<\/main>/.exec(html)[1];
+  assert.doesNotMatch(main, /<script|<b /);
+  assert.equal(html.match(/<script/g).length, 1); // only our own nonce script
 });
 
 test('too long text is refused and nothing is written', async () => {
@@ -221,5 +226,240 @@ test('the service does not start without or with a too short secret', () => {
     assert.equal(r.status, 1);
     assert.match(r.stderr, /LAB_MCP_SECRET/);
     if (secret) assert.ok(!r.stderr.includes(secret));
+  }
+});
+
+// ---- Live updates: GET /lab/events (SSE), GET /lab/text, page script and CSP ----
+
+/** Starts a separate lab instance with its own data dir, so the live tests do not disturb the shared one. */
+async function startLiveLab(opts = {}) {
+  const liveDir = await fs.mkdtemp(path.join(os.tmpdir(), 'lab-live-'));
+  const lab = await startLab({ store: createStore(liveDir), ...opts });
+  const handler = lab.server.listeners('request')[0];
+  const setText = async (text) => {
+    const res = await fetch(`${lab.base}/mcp/${SECRET}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'set_text', arguments: { text } } }),
+    });
+    assert.equal(res.status, 200);
+    return (await res.json()).result;
+  };
+  const stop = async () => {
+    handler.closeStreams();
+    lab.server.closeAllConnections();
+    await new Promise((r) => lab.server.close(r));
+    await fs.rm(liveDir, { recursive: true, force: true });
+  };
+  return { ...lab, handler, setText, stop };
+}
+
+/** Opens /lab/events and gives helpers to wait for stream content (no real timeouts besides a safety net). */
+async function openStream(base) {
+  const ac = new AbortController();
+  const res = await fetch(`${base}/lab/events`, { signal: ac.signal });
+  let buf = '';
+  const reader = res.body?.getReader();
+  const decoder = new TextDecoder();
+  async function until(pred, label) {
+    const deadline = Date.now() + 5000;
+    while (!pred(buf)) {
+      if (Date.now() > deadline) throw new Error(`timeout waiting for ${label}; got: ${JSON.stringify(buf)}`);
+      const { value, done } = await reader.read();
+      if (done) throw new Error(`stream ended waiting for ${label}`);
+      buf += decoder.decode(value, { stream: true });
+    }
+    return buf;
+  }
+  const events = () =>
+    buf
+      .split('\n\n')
+      .filter((b) => b.includes('event: text'))
+      .map((b) => JSON.parse(/^data: (.*)$/m.exec(b)[1]).text);
+  const close = () => ac.abort();
+  return { res, until, events, close, get raw() { return buf; } };
+}
+
+async function waitFor(pred, label) {
+  const deadline = Date.now() + 5000;
+  while (!pred()) {
+    if (Date.now() > deadline) throw new Error(`timeout waiting for ${label}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+test('GET /lab/events: headers, first event is the current text, set_text is pushed live', async () => {
+  const lab = await startLiveLab();
+  try {
+    const empty = await openStream(lab.base);
+    assert.equal(empty.res.status, 200);
+    assert.equal(empty.res.headers.get('content-type'), 'text/event-stream; charset=utf-8');
+    assert.equal(empty.res.headers.get('cache-control'), 'no-store');
+    assert.equal(empty.res.headers.get('x-robots-tag'), 'noindex');
+    assert.equal(empty.res.headers.get('connection'), 'keep-alive');
+    assert.equal(empty.res.headers.get('x-accel-buffering'), 'no');
+    assert.equal(empty.res.headers.get('access-control-allow-origin'), null);
+    await empty.until((b) => b.includes('event: text'), 'first event');
+    assert.match(empty.raw, /^retry: 3000\nevent: text\ndata: \{"text":""\}\n\n/);
+    assert.deepEqual(empty.events(), ['']);
+
+    await lab.setText('Goedemorgen\nwereld');
+    await empty.until((b) => empty.events().length === 2, 'pushed event');
+    assert.deepEqual(empty.events(), ['', 'Goedemorgen\nwereld']);
+
+    // a late client gets the current state right away
+    const late = await openStream(lab.base);
+    await late.until(() => late.events().length === 1, 'late first event');
+    assert.deepEqual(late.events(), ['Goedemorgen\nwereld']);
+
+    // clearing is pushed as "" to every client; a failed (too long) set_text pushes nothing
+    assert.equal((await lab.setText('x'.repeat(MAX_CHARS + 1))).isError, true);
+    await lab.setText('');
+    await empty.until(() => empty.events().length === 3, 'clear event');
+    await late.until(() => late.events().length === 2, 'clear event (late)');
+    assert.deepEqual(empty.events(), ['', 'Goedemorgen\nwereld', '']);
+    assert.deepEqual(late.events(), ['Goedemorgen\nwereld', '']);
+    empty.close();
+    late.close();
+  } finally {
+    await lab.stop();
+  }
+});
+
+test('GET /lab/events sends a heartbeat comment (short interval injected)', async () => {
+  const lab = await startLiveLab({ heartbeatMs: 20 });
+  try {
+    const s = await openStream(lab.base);
+    await s.until((b) => b.includes(': ping\n\n'), 'heartbeat');
+    s.close();
+  } finally {
+    await lab.stop();
+  }
+});
+
+test('GET /lab/events: cap on clients gives 503, a closed client frees its slot', async () => {
+  const lab = await startLiveLab({ maxSseClients: 2 });
+  try {
+    const a = await openStream(lab.base);
+    const b = await openStream(lab.base);
+    await a.until(() => a.events().length === 1, 'a');
+    await b.until(() => b.events().length === 1, 'b');
+    assert.equal(lab.handler.liveClients, 2);
+
+    const full = await fetch(`${lab.base}/lab/events`);
+    assert.equal(full.status, 503);
+    assert.ok(Number(full.headers.get('retry-after')) > 0);
+    assert.equal(full.headers.get('cache-control'), 'no-store');
+    assert.match(await full.text(), /Too many/);
+
+    a.close();
+    await waitFor(() => lab.handler.liveClients === 1, 'slot freed');
+    const c = await openStream(lab.base);
+    assert.equal(c.res.status, 200);
+    await c.until(() => c.events().length === 1, 'c');
+
+    // a dead client is no longer written to; broadcasting still reaches the others
+    await lab.setText('na het sluiten');
+    await c.until(() => c.events().length === 2, 'c pushed');
+    await b.until(() => b.events().length === 2, 'b pushed');
+    b.close();
+    c.close();
+    await waitFor(() => lab.handler.liveClients === 0, 'all slots freed');
+  } finally {
+    await lab.stop();
+  }
+});
+
+test('GET /lab/events: only GET; HEAD and POST give 405 and use no slot', async () => {
+  const lab = await startLiveLab();
+  try {
+    for (const method of ['HEAD', 'POST', 'DELETE']) {
+      const res = await fetch(`${lab.base}/lab/events`, { method });
+      assert.equal(res.status, 405, method);
+      assert.equal(res.headers.get('allow'), 'GET');
+    }
+    assert.equal(lab.handler.liveClients, 0);
+  } finally {
+    await lab.stop();
+  }
+});
+
+test('<script> in the text stays inert in events, /lab/text and on the page', async () => {
+  const lab = await startLiveLab();
+  try {
+    const s = await openStream(lab.base);
+    await s.until(() => s.events().length === 1, 'first');
+    const evil = `<script>alert("x")</script> & </main><img src=x onerror=alert(1)>`;
+    await lab.setText(evil);
+    await s.until(() => s.events().length === 2, 'evil event');
+    // the event carries the exact text, but without any raw < > &
+    assert.equal(s.events()[1], evil);
+    const dataLines = s.raw.split('\n').filter((l) => l.startsWith('data: '));
+    for (const l of dataLines) assert.doesNotMatch(l, /[<>&]/);
+    assert.equal(textEvent('a\nb').split('\n').filter((l) => l.startsWith('data: ')).length, 1);
+
+    const t = await fetch(`${lab.base}/lab/text`);
+    assert.equal(t.status, 200);
+    assert.match(t.headers.get('content-type'), /^application\/json/);
+    assert.equal(t.headers.get('cache-control'), 'no-store');
+    assert.equal(t.headers.get('x-robots-tag'), 'noindex');
+    const raw = await t.text();
+    assert.doesNotMatch(raw, /[<>&]/);
+    assert.deepEqual(JSON.parse(raw), { text: evil });
+
+    // first HTML render is escaped, and the live script only ever uses textContent
+    const html = await (await fetch(`${lab.base}/lab`)).text();
+    const main = /<main>([\s\S]*?)<\/main>/.exec(html)[1];
+    assert.doesNotMatch(main, /[<>]/);
+    const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)[1];
+    assert.match(script, /textContent=/);
+    assert.doesNotMatch(script, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
+    s.close();
+  } finally {
+    await lab.stop();
+  }
+});
+
+test('/lab: live script with a fresh nonce, CSP with connect-src self, still noindex/no-store', async () => {
+  const lab = await startLiveLab();
+  try {
+    const nonces = new Set();
+    for (let i = 0; i < 2; i++) {
+      const res = await fetch(`${lab.base}/lab`);
+      const html = await res.text();
+      const csp = res.headers.get('content-security-policy');
+      assert.match(csp, /^default-src 'none'; style-src 'unsafe-inline'; /);
+      assert.match(csp, /(^|; )connect-src 'self'(;|$)/);
+      assert.doesNotMatch(csp, /script-src[^;]*'unsafe-inline'/);
+      assert.match(csp, /frame-ancestors 'none'/);
+      const nonce = /script-src 'nonce-([A-Za-z0-9+/=]+)'/.exec(csp)[1];
+      assert.ok(html.includes(`<script nonce="${nonce}">`));
+      assert.match(html, /new EventSource\('\/lab\/events'\)/);
+      assert.match(html, /'\/lab\/text'/);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow, noarchive, nosnippet');
+      nonces.add(nonce);
+    }
+    assert.equal(nonces.size, 2);
+    // /lab/text: only GET/HEAD
+    assert.equal((await fetch(`${lab.base}/lab/text`, { method: 'POST' })).status, 405);
+  } finally {
+    await lab.stop();
+  }
+});
+
+test('logs for the live routes: method, route and status only', async () => {
+  const before = logs.length;
+  const lab = await startLiveLab();
+  try {
+    const s = await openStream(lab.base);
+    await s.until(() => s.events().length === 1, 'first');
+    s.close();
+    await waitFor(() => logs.slice(before).some((l) => l === 'lab-mcp GET events 200'), 'events log line');
+    await fetch(`${lab.base}/lab/text`);
+    assert.ok(logs.slice(before).includes('lab-mcp GET text 200'));
+    for (const l of logs.slice(before)) assert.ok(!l.includes('/mcp') && !l.includes(SECRET.slice(0, 12)), l);
+  } finally {
+    await lab.stop();
   }
 });

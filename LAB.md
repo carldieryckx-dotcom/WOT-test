@@ -2,21 +2,41 @@
 
 Een experimentele, minimalistische pagina met één tekst, die Carl vanuit de Claude-app vult via een eigen MCP-connector.
 
-- **Pagina:** `https://carldrx.io/lab` toont één tekstblok, gecentreerd, als platte tekst (HTML en markdown worden niet uitgevoerd, regeleinden blijven). Geen scripts, geen externe requests, licht/donker volgt `prefers-color-scheme`. Publiek leesbaar maar niet indexeerbaar (`X-Robots-Tag`, `<meta name="robots">`, `Cache-Control: no-store`) en er linkt niets naartoe. Geen tekst: een rustig streepje.
+- **Pagina:** `https://carldrx.io/lab` toont één tekstblok, gecentreerd, als platte tekst (HTML en markdown worden niet uitgevoerd, regeleinden blijven). Geen externe scripts of requests, licht/donker volgt `prefers-color-scheme`. Publiek leesbaar maar niet indexeerbaar (`X-Robots-Tag`, `<meta name="robots">`, `Cache-Control: no-store`) en er linkt niets naartoe. Geen tekst: een rustig streepje.
 - **Connector:** `https://carldrx.io/mcp/<geheim>` is een MCP-server (Streamable HTTP, JSON-RPC over `POST`, antwoord in `application/json`) met twee tools:
   - `set_text(text)`: vervangt de tekst; lege string wist de pagina.
   - `get_text()`: geeft de huidige tekst terug.
+- **Live:** laat het tabblad op `/lab` gewoon open. Zodra `set_text` slaagt, verschijnt de nieuwe tekst vanzelf (korte fade), zonder te verversen. Zie [Live updates](#live-updates).
 - **Opslag:** één bestand `${LAB_DATA_DIR:-/var/lib/lab}/text.txt`, buiten de repo en de webroot, atomair geschreven (tijdelijk bestand + rename).
 - **Regels voor de tekst:** maximaal **2000 Unicode-tekens** (code points, dus een emoji telt als 1; geen bytes). Control characters behalve regeleinde en tab worden verwijderd, de uiteinden getrimd. Te lang: de tool geeft een foutmelding en er verandert niets.
+
+## Live updates
+
+- `GET /lab/events` is een Server-Sent Events-stream (publiek, geen auth: alleen de tekst die toch al op `/lab` staat). Formaat:
+  ```
+  retry: 3000
+  event: text
+  data: {"text":"Goedemorgen\nwereld"}
+
+  : ping
+  ```
+  Het eerste event na elke (her)verbinding is de huidige tekst (`""` = lege pagina); daarna één `text`-event per geslaagde `set_text`. De JSON staat op één regel; `<`, `>` en `&` staan erin als `\u003c`, `\u003e`, `\u0026`. Elke 25 s een `: ping`-comment, zodat Cloudflare (idle-timeout 100 s) de verbinding openhoudt.
+- Headers: `text/event-stream; charset=utf-8`, `Cache-Control: no-store`, `X-Robots-Tag: noindex`, `Connection: keep-alive`, `X-Accel-Buffering: no`.
+- Maximaal 50 gelijktijdige streams; daarboven `503` met `Retry-After: 30`. Een client die wegvalt, geeft zijn plek meteen vrij; een client die niet bijhoudt (>64 KB in de wachtrij), wordt afgesloten. Alleen `GET` (`HEAD`/`POST` → `405`).
+- `GET /lab/text` geeft `{"text":"..."}` (`no-store`, `noindex`): de terugvaloptie voor de pagina.
+- De pagina heeft één klein inline script (`EventSource('/lab/events')`) dat de tekst via `textContent` zet, nooit als HTML. Valt de stream definitief weg (bv. `503`) of faalt hij drie keer na elkaar, dan pollt de pagina elke 8 s `/lab/text` en probeert ze na 30 s opnieuw SSE; zodra SSE weer werkt, stopt het pollen.
+- CSP van `/lab`: `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-<per response>'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. Het script draait via een nonce die per response nieuw is, dus geen `'unsafe-inline'` voor scripts.
+- Logs: `lab-mcp GET events 200` (één regel per stream, bij het sluiten) en `lab-mcp GET text 200`.
 
 ## Code
 
 | Bestand | Wat |
 | --- | --- |
 | `server/src/lab/index.js` | startpunt, `127.0.0.1:8789` (systemd: `lab-mcp.service`) |
-| `server/src/lab/app.js` | HTTP: routes, geheim, rate limit, body-limiet, logging |
+| `server/src/lab/app.js` | HTTP: routes (`/lab`, `/lab/events`, `/lab/text`, `/mcp`), geheim, rate limit, body-limiet, logging |
 | `server/src/lab/mcp.js` | MCP/JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`, notificaties |
-| `server/src/lab/page.js` | HTML-template met inline CSS en escaping |
+| `server/src/lab/page.js` | HTML-template met inline CSS, escaping, het live-script en de CSP met nonce |
+| `server/src/lab/live.js` | SSE-hub voor `/lab/events`: eerste event, broadcast, heartbeat, limiet |
 | `server/src/lab/store.js` | lezen/schrijven van `text.txt` |
 | `server/test/lab.test.js` | tests (dummy-geheim, tijdelijke map) |
 
@@ -55,8 +75,8 @@ Gebruikt alleen Node 22 zelf, geen extra dependencies, en raakt de marathon-API 
    curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8789/lab          # 200
    curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8789/mcp/x # 404
    ```
-4. Caddy: neem de blokken `@lab` en `handle /mcp*` uit `server/deploy/Caddyfile.example` over (vóór de catch-all, zonder `forward_auth`, met `log_skip`; Caddy ≥ 2.8, anders `skip_log`) en `sudo systemctl reload caddy`.
-5. Cloudflare: `/lab` en `/mcp/*` mogen niet achter Access zitten en Claude moet `/mcp/*` kunnen bereiken (geen bot-challenge op dat pad).
+4. Caddy: neem de blokken `@lab`, `@labEvents` (met `flush_interval -1`, anders buffert Caddy de stream) en `handle /mcp*` uit `server/deploy/Caddyfile.example` over (vóór de catch-all, zonder `forward_auth`, met `log_skip`; Caddy ≥ 2.8, anders `skip_log`) en `sudo systemctl reload caddy`.
+5. Cloudflare: `/lab`, `/lab/events`, `/lab/text` en `/mcp/*` mogen niet achter Access zitten en Claude moet `/mcp/*` kunnen bereiken (geen bot-challenge op dat pad).
 6. `deploy.sh`: na `npm ci --omit=dev` ook `sudo systemctl restart lab-mcp`, met de sudo-regel `carl ALL=(root) NOPASSWD: /usr/bin/systemctl restart lab-mcp`.
 
 ## Lokaal
