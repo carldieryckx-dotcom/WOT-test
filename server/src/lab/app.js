@@ -1,7 +1,8 @@
 // HTTP layer of the lab service: GET /lab (page), GET /lab/beweeg (tilt page for iPhone),
 // GET /lab/events (live updates, SSE), GET /lab/text (JSON, polling fallback),
-// POST /lab/tilt (iPhone remote: gamma from /lab/beweeg, pushed to /lab as event: tilt) and
-// POST /mcp/<secret> (MCP, Streamable HTTP).
+// POST /lab/tilt (iPhone remote: gamma from /lab/beweeg, pushed to /lab as event: tilt),
+// Pong (GET /pong, GET /pong/ctrl, POST /pong/input, GET /pong/events; rooms in memory,
+// see pong-rooms.js) and POST /mcp/<secret> (MCP, Streamable HTTP).
 // Plain node:http, no framework, so it stays fully separate from the marathon API.
 //
 // Security rules (see LAB.md):
@@ -14,6 +15,9 @@ import { renderPage, PAGE_HEADERS, pageHeaders } from './page.js';
 import { renderBeweegPage } from './beweeg.js';
 import { handleMessage } from './mcp.js';
 import { createLiveHub, safeJson, SSE_MAX_CLIENTS, SSE_HEARTBEAT_MS } from './live.js';
+import { createPongRooms, ROOM_TTL_MS, ROOM_MAX_CLIENTS, ROOM_HEARTBEAT_MS, MAX_ROOMS, isRoomId } from './pong-rooms.js';
+import { renderPongPage, renderPongCtrlPage, renderPongMessage } from './pong.js';
+import { qrSvg } from './qr.js';
 
 export const MIN_SECRET_LENGTH = 32;
 export const BODY_LIMIT = 16 * 1024;
@@ -24,6 +28,10 @@ export const TILT_RATE_LIMIT = 40; // requests per second per IP on /lab/tilt (t
 export const TILT_RATE_WINDOW_MS = 1000;
 /** Same rounded gamma as the previous broadcast is skipped, unless this long ago (liveness tick for /lab). */
 export const TILT_REPEAT_MS = 250;
+export const PONG_BODY_LIMIT = 256;
+export const PONG_RATE_LIMIT = 40; // requests per second per IP on /pong/input (the controller sends ~20/s)
+export const PONG_RATE_WINDOW_MS = 1000;
+export const DEFAULT_PUBLIC_ORIGIN = 'https://carldrx.io';
 
 /** Validates the configuration; throws (without echoing the secret) when it is unusable. */
 export function loadConfig(env = process.env) {
@@ -39,7 +47,15 @@ export function loadConfig(env = process.env) {
     dataDir: env.LAB_DATA_DIR || '/var/lib/lab',
     port: Number(env.LAB_PORT || 8789),
     host: env.LAB_HOST || '127.0.0.1',
+    publicOrigin: publicOrigin(env.LAB_PUBLIC_ORIGIN),
   };
+}
+
+/** Origin for the controller URL in the Pong QR code (default https://carldrx.io). */
+export function publicOrigin(value) {
+  const v = (value || DEFAULT_PUBLIC_ORIGIN).replace(/\/+$/, '');
+  if (!/^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?$/.test(v)) throw new Error('LAB_PUBLIC_ORIGIN moet een origin zijn, bv. https://carldrx.io');
+  return v;
 }
 
 const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest();
@@ -55,6 +71,12 @@ const LAB_ROUTES = new Map([
   ['/lab/events', 'events'],
   ['/lab/text', 'text'],
   ['/lab/tilt', 'tilt'],
+  ['/pong', 'pong'],
+  ['/pong/', 'pong'],
+  ['/pong/ctrl', 'pong-ctrl'],
+  ['/pong/ctrl/', 'pong-ctrl'],
+  ['/pong/input', 'pong-input'],
+  ['/pong/events', 'pong-events'],
 ]);
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
@@ -114,7 +136,8 @@ function readBody(req, limit) {
 /**
  * Builds the request handler.
  * @param {{secret: string, store: ReturnType<import('./store.js').createStore>, log?: (line: string) => void, now?: () => number,
- *   maxSseClients?: number, heartbeatMs?: number}} opts
+ *   maxSseClients?: number, heartbeatMs?: number, publicOrigin?: string,
+ *   pong?: {ttlMs?: number, maxRooms?: number, maxClients?: number, heartbeatMs?: number}}} opts
  */
 export function createLabHandler({
   secret,
@@ -123,11 +146,21 @@ export function createLabHandler({
   now = () => Date.now(),
   maxSseClients = SSE_MAX_CLIENTS,
   heartbeatMs = SSE_HEARTBEAT_MS,
+  publicOrigin: origin = DEFAULT_PUBLIC_ORIGIN,
+  pong: pongOpts = {},
 }) {
   const secretHash = sha256(secret);
   const allow = createRateLimiter(RATE_LIMIT, RATE_WINDOW_MS, now);
   const allowTilt = createRateLimiter(TILT_RATE_LIMIT, TILT_RATE_WINDOW_MS, now);
   let lastTilt = null; // { gamma, at } of the previous tilt broadcast
+  const allowPong = createRateLimiter(PONG_RATE_LIMIT, PONG_RATE_WINDOW_MS, now);
+  const rooms = createPongRooms({
+    now,
+    ttlMs: pongOpts.ttlMs ?? ROOM_TTL_MS,
+    maxRooms: pongOpts.maxRooms ?? MAX_ROOMS,
+    maxClients: pongOpts.maxClients ?? ROOM_MAX_CLIENTS,
+    heartbeatMs: pongOpts.heartbeatMs ?? ROOM_HEARTBEAT_MS,
+  });
   const live = createLiveHub({ read: () => baseStore.read(), maxClients: maxSseClients, heartbeatMs });
   // Every successful write (set_text) is pushed to the open /lab tabs.
   const store = {
@@ -236,6 +269,72 @@ export function createLabHandler({
     return send(res, 204);
   }
 
+  function sendHtml(req, res, status, html, nonce) {
+    res.writeHead(status, { ...(nonce ? pageHeaders(nonce) : PAGE_HEADERS), 'Content-Length': Buffer.byteLength(html) });
+    res.end(req.method === 'HEAD' ? undefined : html);
+  }
+  const roomParam = (req) => new URLSearchParams((req.url || '').split('?')[1] || '').get('room');
+
+  // GET /pong: every GET makes a new room (HEAD does not) and shows its QR code.
+  async function handlePong(req, res) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { ...PAGE_HEADERS, Allow: 'GET, HEAD' });
+    if (req.method === 'HEAD') {
+      res.writeHead(200, PAGE_HEADERS);
+      return res.end();
+    }
+    const room = rooms.create();
+    if (!room) return sendHtml(req, res, 503, renderPongMessage('Even te druk. Probeer het zo meteen opnieuw.'));
+    const ctrlUrl = `${origin}/pong/ctrl?room=${room}`;
+    const nonce = crypto.randomBytes(16).toString('base64');
+    const qr = qrSvg(ctrlUrl, { label: 'QR-code naar de controller' });
+    return sendHtml(req, res, 200, renderPongPage({ room, ctrlUrl, qr, nonce }), nonce);
+  }
+
+  // GET /pong/ctrl?room=<id>: the iPhone controller; unknown or expired room: calm 404 page.
+  async function handlePongCtrl(req, res) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { ...PAGE_HEADERS, Allow: 'GET, HEAD' });
+    const room = roomParam(req);
+    if (!rooms.has(room)) return sendHtml(req, res, 404, renderPongMessage('Deze kamer bestaat niet (meer). Scan de QR-code opnieuw.'));
+    const nonce = crypto.randomBytes(16).toString('base64');
+    return sendHtml(req, res, 200, renderPongCtrlPage({ room, nonce }), nonce);
+  }
+
+  // GET /pong/events?room=<id>: the room's own SSE stream (never /lab/events).
+  async function handlePongEvents(req, res) {
+    if (req.method !== 'GET') return send(res, 405, { Allow: 'GET' });
+    const result = rooms.connect(roomParam(req), req, res);
+    if (result === 'unknown') return notFound(res);
+    if (result === 'full') return send(res, 503, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '30' }, 'Too many live connections');
+  }
+
+  // POST /pong/input {"room":"<id>","beta":n}: same trade-off as /lab/tilt (public, no secret, clamped,
+  // rate limited, tiny body, only application/json, no CORS). It can only move a paddle in that one room.
+  async function handlePongInput(req, res) {
+    const plain = { 'Content-Type': 'text/plain; charset=utf-8' };
+    if (req.method !== 'POST') return send(res, 405, { ...plain, Allow: 'POST' }, 'Method not allowed');
+    if (!allowPong(clientIp(req))) return send(res, 429, { ...plain, 'Retry-After': '1' }, 'Too many requests');
+    const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (type !== 'application/json') return send(res, 415, plain, 'Content-Type must be application/json');
+    let raw;
+    try {
+      raw = await readBody(req, PONG_BODY_LIMIT);
+    } catch (err) {
+      return send(res, err.status || 400, { ...plain, Connection: 'close' }, 'Request body too large');
+    }
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      body = null;
+    }
+    const room = body?.room;
+    let beta = body?.beta;
+    if (!isRoomId(room) || typeof beta !== 'number' || !Number.isFinite(beta)) return send(res, 400, plain, 'Bad request');
+    beta = Math.round(Math.max(-90, Math.min(90, beta)) * 10) / 10 || 0; // clamp, 1 decimal, no -0
+    if (!rooms.input(room, beta)) return send(res, 404, plain, 'Not found');
+    return send(res, 204);
+  }
+
   async function handleText(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { Allow: 'GET, HEAD' });
     let text = '';
@@ -270,6 +369,10 @@ export function createLabHandler({
       if (route === 'events') return await handleEvents(req, res);
       if (route === 'text') return await handleText(req, res);
       if (route === 'tilt') return await handleTilt(req, res);
+      if (route === 'pong') return await handlePong(req, res);
+      if (route === 'pong-ctrl') return await handlePongCtrl(req, res);
+      if (route === 'pong-events') return await handlePongEvents(req, res);
+      if (route === 'pong-input') return await handlePongInput(req, res);
       return notFound(res);
     } catch {
       if (!res.headersSent) send(res, 500, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Internal error');
@@ -277,8 +380,13 @@ export function createLabHandler({
     }
   }
   /** Ends the open SSE streams, so a shutdown does not wait for them. */
-  handler.closeStreams = () => live.closeAll();
+  handler.closeStreams = () => {
+    live.closeAll();
+    rooms.closeAll();
+  };
   /** Number of open SSE streams (for tests and diagnostics). */
   Object.defineProperty(handler, 'liveClients', { get: () => live.size });
+  /** Pong rooms (for tests and diagnostics). */
+  Object.defineProperty(handler, 'pongRooms', { get: () => rooms });
   return handler;
 }

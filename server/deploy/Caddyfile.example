@@ -29,7 +29,7 @@ carldrx.io {
 
 	# Lab (carldrx.io/lab) + MCP-connector (carldrx.io/mcp/<geheim>) -> lab-mcp.service.
 	# Publiek (geen Cloudflare Access, geen forward_auth): het geheim zit in het pad of in een Bearer-header.
-	# Voor een bestaande, live config: voeg ENKEL deze drie blokken toe (vóór de catch-all handle).
+	# Voor een bestaande, live config: voeg ENKEL deze blokken toe (vóór de catch-all handle).
 	# Het pad /mcp/<geheim> bevat het geheim: zet GEEN access-log aan voor deze routes (zie log_skip).
 	# /lab/beweeg(/): iPhone-afstandsbediening, gewone HTML zoals /lab (geen flush_interval).
 	# /lab/tilt: POST van de iPhone (kanteling, ~20/s), publiek zonder Access; clamp, rate limit en body-limiet in de service.
@@ -42,6 +42,22 @@ carldrx.io {
 	# Geen encode (gzip/zstd) op deze route; de service stuurt elke ~25 s een ': ping' tegen de idle-timeout van Cloudflare.
 	@labEvents path /lab/events
 	handle @labEvents {
+		log_skip
+		reverse_proxy 127.0.0.1:8789 {
+			flush_interval -1
+		}
+	}
+	# Pong (carldrx.io/pong): laptop toont het veld, iPhone bestuurt via QR. Kamers leven in het geheugen van lab-mcp.
+	# /pong(/) en /pong/ctrl(/): gewone HTML; /pong/input: POST van de iPhone (~20/s), publiek zonder Access,
+	# clamp, rate limit en body-limiet in de service. Het kamer-id staat in de query (?room=), niet in het pad.
+	@pong path /pong /pong/ /pong/ctrl /pong/ctrl/ /pong/input
+	handle @pong {
+		log_skip
+		reverse_proxy 127.0.0.1:8789
+	}
+	# Pong-stream per kamer (SSE): apart, net als /lab/events: flush_interval -1 en geen encode (gzip/zstd).
+	@pongEvents path /pong/events
+	handle @pongEvents {
 		log_skip
 		reverse_proxy 127.0.0.1:8789 {
 			flush_interval -1
