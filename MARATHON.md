@@ -16,7 +16,7 @@ Loopjes worden **handmatig** ingevoerd (of als GPX-bestand opgeladen). Er is gee
 | Afscherming | **Cloudflare Access** voor `/marathon` en `/api`. Tweede lijn: `lib/access.js` controleert het Access-token (`Cf-Access-Jwt-Assertion` of cookie `CF_Authorization`) bij elk API-verzoek, en via Caddy `forward_auth` ook voor `/marathon` |
 | Config | `/etc/marathon.env` (chmod 600), ingelezen door systemd (`EnvironmentFile`) |
 
-Zonder geldige Access-login geeft alles onder `/marathon` en `/api` een foutmelding, ook als Access verkeerd is ingesteld (*fail closed*). De Marketingland-site op `/` blijft publiek. De root van de repo blijft statisch, zonder build.
+Zonder geldige Access-login geeft alles onder `/marathon` en `/api` een foutmelding, ook als Access verkeerd is ingesteld (*fail closed*). De homepage op `/` en de Marketingland-site op `/marketingland/` blijven publiek. De root van de repo blijft statisch, zonder build.
 
 ```
 server/
