@@ -3,6 +3,9 @@
 // with a quiet polling fallback on GET /lab/text. Text is only ever set via textContent.
 // Changes appear with a typewriter effect (core in ./typewriter.js, inlined below); with
 // prefers-reduced-motion the text switches instantly.
+// Remote: `event: tilt` on the same stream (iPhone on /lab/beweeg) shifts <main> sideways with
+// translate3d (gamma * 5 px, low-pass, clamped on screen, rAF); after ~1 s without tilt it eases back
+// to the centre. Only the transform is touched, never the text. Reduced motion: no shift.
 
 import { TYPEWRITER_SOURCE } from './typewriter.js';
 
@@ -70,10 +73,24 @@ function fetchText(){fetch('/lab/text',{cache:'no-store',credentials:'omit'}).th
 .then(function(d){if(d)show(d.text)}).catch(function(){});}
 function startPoll(){if(!poll){poll=setInterval(fetchText,8000);fetchText();}}
 function stopPoll(){if(poll){clearInterval(poll);poll=null;}}
+var goal=0,tx=0,last=-1e9,fresh=false,ticking=false;
+function reduced(){return !!(mq&&mq.matches)}
+function limit(x){var vw=document.documentElement.clientWidth||window.innerWidth||0;var mx=Math.max(0,(vw-m.offsetWidth)/2);
+return Math.max(-mx,Math.min(mx,x));}
+function onTilt(e){if(reduced())return;var g;try{g=JSON.parse(e.data).gamma}catch(_){return}
+if(typeof g!=='number'||!isFinite(g))return;goal=Math.max(-90,Math.min(90,g))*5;fresh=true;tick();}
+function tick(){if(!ticking&&window.requestAnimationFrame){ticking=true;window.requestAnimationFrame(frame);}}
+function frame(ts){ticking=false;if(fresh){fresh=false;last=ts;}
+var idle=reduced()||ts-last>1000;
+if(idle)tx=0.92*tx;else tx=0.8*tx+0.2*limit(goal);
+tx=limit(tx);
+if(idle&&Math.abs(tx)<0.05){tx=0;m.style.transform='';return;}
+m.style.transform='translate3d('+tx.toFixed(2)+'px,0,0)';tick();}
 function connect(){retry=null;if(!window.EventSource){startPoll();return;}
 es=new EventSource('/lab/events');
 es.onopen=function(){fails=0;stopPoll();};
 es.addEventListener('text',function(e){try{show(JSON.parse(e.data).text)}catch(_){}});
+es.addEventListener('tilt',onTilt);
 es.onerror=function(){fails++;if(es.readyState===2||fails>=3){es.close();startPoll();if(!retry)retry=setTimeout(connect,30000);}};}
 connect();
 })();

@@ -1,11 +1,14 @@
-// Server-rendered /lab/beweeg page: the /lab text, big and white on black, and it moves left/right
-// with the tilt of the phone (iPhone Safari). No external requests, no libraries.
+// Server-rendered /lab/beweeg page: the iPhone is a remote control for /lab. The /lab text is shown
+// here big, white on black and static; tilting the phone moves the text on /lab (the laptop), live.
+// No external requests, no libraries.
 // - text: rendered server-side, then fetched from GET /lab/text on load and every 30 s (textContent only);
 // - Start button: asks DeviceOrientationEvent.requestPermission() (iOS, needs a tap) and then follows gamma;
-// - movement: translateX = gamma * 5 px, low-pass 0.8/0.2, clamped so the text stays on screen,
-//   rendered in requestAnimationFrame (the event handler only updates the target);
-// - prefers-reduced-motion: no Start button, no movement, text static.
-// /lab itself (page.js) is untouched; this page reuses its headers (CSP with a per-response nonce).
+// - remote: the low-pass filtered gamma (0.8/0.2) is POSTed to /lab/tilt from requestAnimationFrame,
+//   at most every 50 ms (~20/s) when it changed by more than 0.2 deg, and at least every 250 ms as a
+//   keepalive (well within the 1 s after which /lab eases back to the centre);
+// - indicator: a small white dot on a thin level line moves left/right with the filtered gamma;
+// - refused, no sensor or prefers-reduced-motion: no POST, no dot, text stays, no error.
+// This page reuses the /lab headers (CSP with a per-response nonce, connect-src 'self').
 
 import { escapeHtml } from './page.js';
 
@@ -18,8 +21,12 @@ padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-
 font-family:system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased;
 -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;touch-action:none}
 #t{display:inline-block;max-width:90vw;margin:0;font-size:clamp(2rem,10vw,5rem);font-weight:600;line-height:1.15;
-letter-spacing:-.01em;text-align:center;white-space:pre-wrap;overflow-wrap:anywhere;will-change:transform}
+letter-spacing:-.01em;text-align:center;white-space:pre-wrap;overflow-wrap:anywhere}
 #t.empty{opacity:.3;font-weight:300}
+#lvl{position:absolute;left:50%;bottom:calc(env(safe-area-inset-bottom) + 2.6rem);width:60vw;height:1px;margin-left:-30vw;
+background:rgba(255,255,255,.18)}
+#lvl[hidden]{display:none}
+#dot{position:absolute;left:50%;top:50%;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:#fff;will-change:transform}
 #start{position:absolute;left:50%;bottom:calc(env(safe-area-inset-bottom) + 2rem);transform:translateX(-50%);
 padding:.45rem 1.1rem;border:1px solid rgba(255,255,255,.35);border-radius:999px;background:transparent;color:rgba(255,255,255,.75);
 font:inherit;font-size:.85rem;letter-spacing:.04em;cursor:pointer}
@@ -27,11 +34,11 @@ font:inherit;font-size:.85rem;letter-spacing:.04em;cursor:pointer}
 #start[hidden]{display:none}
 `.trim();
 
-// Tilt factor (px per degree of gamma), low-pass weights and refresh interval are spelled out in
-// the script itself so they are easy to find and to test.
+// Low-pass weights, send interval/threshold/keepalive and the dot range are spelled out in the
+// script itself so they are easy to find and to test.
 const SCRIPT = `
 (function(){
-var t=document.getElementById('t'),b=document.getElementById('start');if(!t)return;
+var t=document.getElementById('t'),b=document.getElementById('start'),lvl=document.getElementById('lvl'),dot=document.getElementById('dot');if(!t)return;
 var mq=window.matchMedia?window.matchMedia('(prefers-reduced-motion: reduce)'):null;
 function reduced(){return !!(mq&&mq.matches)}
 var cur=t.classList.contains('empty')?'':t.textContent;
@@ -41,14 +48,19 @@ else{t.textContent='\\u2014';t.classList.add('empty');t.setAttribute('aria-label
 function load(){try{fetch('/lab/text',{cache:'no-store',credentials:'omit'}).then(function(r){return r.ok?r.json():null})
 .then(function(d){if(d)show(d.text)}).catch(function(){});}catch(_){}}
 load();setInterval(load,30000);
-var target=0,filtered=0,raf=0,on=false;
-function limit(x){var vw=document.documentElement.clientWidth||window.innerWidth||0;var m=Math.max(0,(vw-t.offsetWidth)/2);
-return Math.max(-m,Math.min(m,x));}
-function onTilt(e){var g=e&&e.gamma;if(typeof g!=='number'||!isFinite(g))return;target=g*5;}
-function frame(){raf=requestAnimationFrame(frame);var goal=reduced()?0:limit(target);
-filtered=limit(0.8*filtered+0.2*goal);if(Math.abs(filtered)<0.01)filtered=0;
-t.style.transform='translate3d('+filtered.toFixed(2)+'px,0,0)';}
-function begin(){if(on)return;on=true;window.addEventListener('deviceorientation',onTilt);raf=requestAnimationFrame(frame);
+var raw=0,filtered=0,have=false,on=false,sentAt=-1e9,sentVal=null,inflight=0;
+function onTilt(e){var g=e&&e.gamma;if(typeof g!=='number'||!isFinite(g))return;raw=Math.max(-90,Math.min(90,g));have=true;}
+function send(v){if(inflight>=2)return false;inflight++;
+try{fetch('/lab/tilt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({gamma:v}),
+cache:'no-store',credentials:'omit'}).then(function(){inflight--},function(){inflight--});}catch(_){inflight--;return false}
+return true;}
+function frame(ts){requestAnimationFrame(frame);if(!have)return;
+if(reduced()){if(lvl)lvl.hidden=true;return;}
+filtered=0.8*filtered+0.2*raw;
+if(dot){var w=(lvl&&lvl.offsetWidth)||0;var x=Math.max(-w/2,Math.min(w/2,filtered/90*w/2));dot.style.transform='translate3d('+x.toFixed(1)+'px,0,0)';}
+var v=Math.round(filtered*10)/10||0;var dt=ts-sentAt;
+if(dt>=50&&(sentVal===null||Math.abs(v-sentVal)>0.2||dt>=250)){if(send(v)){sentAt=ts;sentVal=v;}}}
+function begin(){if(on)return;on=true;if(lvl)lvl.hidden=false;window.addEventListener('deviceorientation',onTilt);requestAnimationFrame(frame);
 try{var o=window.screen&&window.screen.orientation;if(o&&o.lock){var p=o.lock('portrait');if(p&&p.catch)p.catch(function(){});}}catch(_){}}
 if(!b)return;
 if(reduced())return;
@@ -79,6 +91,7 @@ export function renderBeweegPage(text, nonce) {
 <style>${CSS}</style>
 </head>
 <body>${body}
+<div id="lvl" hidden aria-hidden="true"><div id="dot"></div></div>
 <button id="start" type="button" hidden>Start</button>
 <script nonce="${escapeHtml(nonce)}">${SCRIPT}</script>
 </body>

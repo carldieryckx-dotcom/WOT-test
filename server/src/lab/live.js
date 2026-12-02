@@ -5,6 +5,8 @@
 //   event: text
 //   data: {"text":"..."}             JSON on one line; "" means the page is empty
 //                                    ("<", ">" and "&" are written as <, >, &)
+//   event: tilt
+//   data: {"gamma":12.3}             iPhone remote (POST /lab/tilt), clamped to [-90, 90]; not replayed on connect
 //   : ping                           SSE comment every ~25 s, keeps Cloudflare (100 s idle) and Caddy open
 //
 // The first event after every (re)connect is the current text, after that one event per successful set_text.
@@ -28,6 +30,7 @@ export const safeJson = (obj) =>
   JSON.stringify(obj).replace(/[<>&\u2028\u2029]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
 export const textEvent = (text) => `event: text\ndata: ${safeJson({ text })}\n\n`;
+export const tiltEvent = (gamma) => `event: tilt\ndata: ${safeJson({ gamma })}\n\n`;
 
 /**
  * @param {{read: () => Promise<string>, maxClients?: number, heartbeatMs?: number}} opts
@@ -110,6 +113,12 @@ export function createLiveHub({ read, maxClients = SSE_MAX_CLIENTS, heartbeatMs 
     for (const res of clients) if (res.headersSent) write(res, chunk);
   }
 
+  /** Sends a tilt (gamma in degrees) to every connected client. Does not touch the text. */
+  function broadcastTilt(gamma) {
+    const chunk = tiltEvent(gamma);
+    for (const res of clients) if (res.headersSent) write(res, chunk);
+  }
+
   /** Ends every open stream (used on shutdown). */
   function closeAll() {
     for (const res of clients) res.end();
@@ -118,5 +127,5 @@ export function createLiveHub({ read, maxClients = SSE_MAX_CLIENTS, heartbeatMs 
     timer = null;
   }
 
-  return { connect, broadcast, closeAll, get size() { return clients.size; } };
+  return { connect, broadcast, broadcastTilt, closeAll, get size() { return clients.size; } };
 }

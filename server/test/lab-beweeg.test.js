@@ -1,4 +1,4 @@
-// /lab/beweeg: the tilt page for iPhone. HTTP (headers, CSP nonce, routes) and the inline script
+// /lab/beweeg: the iPhone remote (tilt -> POST /lab/tilt). HTTP (headers, CSP nonce, routes) and the inline script
 // run against a tiny fake DOM (fetch, requestAnimationFrame, DeviceOrientationEvent are faked).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -64,19 +64,20 @@ test('/lab/beweeg: HEAD works, other methods 405, near-miss paths 404', async ()
   for (const p of ['/lab/beweeg/x', '/lab/beweegt', '/lab/__proto__']) assert.equal((await fetch(base + p)).status, 404, p);
 });
 
-test('/lab/beweeg HTML: start button, sensor, low-pass, rAF, fetch every 30 s, textContent only', async () => {
+test('/lab/beweeg HTML: start button, sensor, low-pass, rAF, POST /lab/tilt, level dot, fetch every 30 s', async () => {
   const html = await (await fetch(base + '/lab/beweeg')).text();
   assert.match(html, /<button id="start" type="button" hidden>Start<\/button>/);
+  assert.match(html, /<div id="lvl" hidden aria-hidden="true"><div id="dot"><\/div><\/div>/);
   for (const s of [
     'requestPermission',
     'deviceorientation',
     'gamma',
-    'g*5',
-    '0.8*filtered+0.2*goal',
+    '0.8*filtered+0.2*raw',
     'requestAnimationFrame',
+    "fetch('/lab/tilt',{method:'POST'",
+    "'Content-Type':'application/json'",
     "fetch('/lab/text',{cache:'no-store',credentials:'omit'})",
     'setInterval(load,30000)',
-    'translate3d(',
     "lock('portrait')",
     'prefers-reduced-motion: reduce',
     '.textContent=',
@@ -85,6 +86,7 @@ test('/lab/beweeg HTML: start button, sensor, low-pass, rAF, fetch every 30 s, t
     '100dvh',
   ]) assert.ok(html.includes(s), s);
   assert.doesNotMatch(html, /innerHTML|https?:\/\/|<link|@import|src=/);
+  assert.doesNotMatch(html, /\bt\.style\.transform|g\*5/); // the text on the phone no longer moves
 });
 
 test('/lab/beweeg renders the stored text escaped; empty text gives the calm dash', async () => {
@@ -97,10 +99,11 @@ test('/lab/beweeg renders the stored text escaped; empty text gives the calm das
   await store.write('');
 });
 
-test('/lab is unchanged: still the live page with EventSource', async () => {
+test('/lab: still the live page with EventSource, now also listening for tilt; no sensor code', async () => {
   const html = await (await fetch(base + '/lab')).text();
   assert.match(html, /new EventSource\('\/lab\/events'\)/);
-  assert.doesNotMatch(html, /requestPermission/);
+  assert.ok(html.includes("es.addEventListener('tilt',onTilt)"));
+  assert.doesNotMatch(html, /requestPermission|deviceorientation/);
 });
 
 // ---- the inline script against a fake DOM ----
@@ -124,6 +127,8 @@ function runPage(text, { reduced = false, permission, noSensor = false, viewport
   };
   const clicks = [];
   const b = { hidden: true, addEventListener: (type, fn) => type === 'click' && clicks.push(fn), blur() {} };
+  const lvl = { hidden: true, offsetWidth: 200 };
+  const dot = { style: { transform: '' } };
   const winListeners = {};
   const frames = [];
   const intervals = [];
@@ -150,26 +155,38 @@ function runPage(text, { reduced = false, permission, noSensor = false, viewport
   };
   const document = {
     documentElement: { clientWidth: viewport },
-    getElementById: (id) => (id === 't' ? t : id === 'start' ? b : null),
+    getElementById: (id) => ({ t, start: b, lvl, dot })[id] || null,
   };
+  const posts = [];
+  let postAnswer = () => Promise.resolve({ ok: true, status: 204 });
   const fakeFetch = (url, opts) => {
+    if (url === '/lab/tilt') {
+      posts.push({ opts, gamma: JSON.parse(opts.body).gamma });
+      return postAnswer();
+    }
     fetches.push({ url, opts });
     return typeof answer === 'function' ? answer() : Promise.resolve(answer);
   };
+  let clockMs = 0;
   new Function('window', 'document', 'fetch', 'setInterval', 'requestAnimationFrame', src)(
     window, document, fakeFetch, (fn, ms) => intervals.push({ fn, ms }), (fn) => frames.push(fn),
   );
   const flush = () => new Promise((r) => setImmediate(r));
   return {
-    t, b, fetches, intervals, permissionCalls, locks, flush,
+    t, b, lvl, dot, fetches, posts, intervals, permissionCalls, locks, flush,
+    setPostAnswer: (f) => { postAnswer = f; },
+    now: () => clockMs,
     text: () => content,
     classes,
     tap: async () => { for (const fn of clicks) fn(); await flush(); },
     tilt: (gamma) => winListeners.deviceorientation && winListeners.deviceorientation({ gamma }),
     hasSensorListener: () => typeof winListeners.deviceorientation === 'function',
-    frame: (n = 1) => { for (let i = 0; i < n; i++) { const f = frames.shift(); if (f) f(); } },
+    // Each frame advances a fake clock by 1000/60 ms (the rAF timestamp).
+    /** Like frame(), but lets pending fetch promises settle after every frame (as a real browser would). */
+    run: async (n) => { for (let i = 0; i < n; i++) { const f = frames.shift(); clockMs += 1000 / 60; if (f) f(clockMs); await flush(); } },
+    frame: (n = 1) => { for (let i = 0; i < n; i++) { const f = frames.shift(); clockMs += 1000 / 60; if (f) f(clockMs); } },
     pendingFrames: () => frames.length,
-    x: () => Number((/translate3d\((-?[\d.]+)px/.exec(t.style.transform) || [0, 0])[1]),
+    dotX: () => Number((/translate3d\((-?[\d.]+)px/.exec(dot.style.transform) || [0, 0])[1]),
     setAnswer: (a) => { answer = a; },
   };
 }
@@ -202,31 +219,67 @@ test('script: fetches /lab/text on load and every 30 s, via textContent; failure
   assert.ok(p.classes.has('empty'));
 });
 
-test('script: Start shows, a tap asks permission; granted -> moves with gamma*5, low-pass, clamped', async () => {
-  const p = runPage('hallo', { permission: 'granted', viewport: 400, textWidth: 100 });
+test('script: Start shows, a tap asks permission; granted -> dot follows filtered gamma, text stays still', async () => {
+  const p = runPage('hallo', { permission: 'granted' });
   assert.equal(p.b.hidden, false);
+  assert.equal(p.lvl.hidden, true);
   assert.equal(p.pendingFrames(), 0);
   await p.tap();
   assert.equal(p.permissionCalls.length, 1);
   assert.equal(p.b.hidden, true);
+  assert.equal(p.lvl.hidden, false);
   assert.ok(p.hasSensorListener());
   assert.deepEqual(p.locks, ['portrait']); // lock rejected, quietly ignored
-  p.tilt(10); // target 50 px
+  p.frame(3);
+  assert.equal(p.posts.length, 0); // no sensor data yet: nothing sent
+  p.tilt(45);
   p.frame();
-  assert.equal(p.x(), 10); // 0.8*0 + 0.2*50
-  p.frame();
-  assert.equal(p.x(), 18); // 0.8*10 + 0.2*50
-  p.frame(200);
-  assert.ok(Math.abs(p.x() - 50) < 0.01);
-  p.tilt(90); // 450 px, clamped to (400-100)/2 = 150
-  p.frame(200);
-  assert.equal(p.x(), 150);
-  p.tilt(-90);
-  p.frame(200);
-  assert.equal(p.x(), -150);
-  p.tilt(null); // no data: target stays
-  p.frame(5);
-  assert.equal(p.x(), -150);
+  assert.equal(p.dotX(), 10); // filtered 9 deg -> 9/90 * 100 px
+  p.frame(300);
+  assert.equal(p.dotX(), 50); // 45 deg -> half of the 100 px half-track
+  p.tilt(200); // clamped to 90
+  p.frame(300);
+  assert.equal(p.dotX(), 100);
+  assert.equal(p.t.style.transform, ''); // the text on the phone never moves
+  assert.equal(p.text(), 'hallo');
+});
+
+test('script: sends the filtered gamma ~20/s while it changes, a keepalive every 250 ms when still', async () => {
+  const p = runPage('hallo', { permission: 'granted' });
+  await p.tap();
+  p.tilt(30);
+  await p.run(1);
+  assert.equal(p.posts[0].gamma, 6); // 0.8*0 + 0.2*30, rounded to 1 decimal
+  for (let i = 1; i < 60; i++) { p.tilt(30 + i); await p.run(1); } // 1 s of steady tilting at 60 fps
+  assert.ok(p.posts.length >= 15 && p.posts.length <= 21, `sent ${p.posts.length}`);
+  p.tilt(30);
+  for (const { opts } of p.posts) {
+    assert.equal(opts.method, 'POST');
+    assert.equal(opts.headers['Content-Type'], 'application/json');
+    assert.equal(opts.credentials, 'omit');
+  }
+  const gammas = p.posts.map((x) => x.gamma);
+  assert.ok(gammas.every((g, i) => i === 0 || g >= gammas[i - 1]));
+  await p.run(300); // settle
+  p.posts.length = 0;
+  await p.run(60); // 1 s still: only keepalives
+  assert.ok(p.posts.length >= 3 && p.posts.length <= 5, `keepalives ${p.posts.length}`);
+  assert.ok(p.posts.every((x) => x.gamma === 30));
+});
+
+test('script: at most two POSTs in flight; a failing POST is ignored', async () => {
+  const p = runPage('hallo', { permission: 'granted' });
+  const pending = [];
+  p.setPostAnswer(() => new Promise((resolve, reject) => pending.push({ resolve, reject })));
+  await p.tap();
+  p.tilt(40);
+  p.frame(60);
+  assert.equal(p.posts.length, 2);
+  pending[0].reject(new Error('offline'));
+  pending[1].resolve({ ok: false, status: 429 });
+  await p.flush();
+  p.frame(20); // one POST right away (value changed), the next as a keepalive after 250 ms
+  assert.equal(p.posts.length, 4);
 });
 
 test('script: refused or failing permission -> button gone, static text, no error', async () => {
@@ -236,6 +289,9 @@ test('script: refused or failing permission -> button gone, static text, no erro
     assert.equal(p.b.hidden, true);
     assert.equal(p.hasSensorListener(), false);
     assert.equal(p.pendingFrames(), 0);
+    assert.equal(p.lvl.hidden, true);
+    p.tilt(20);
+    assert.equal(p.posts.length, 0);
     assert.equal(p.t.style.transform, '');
   }
 });
@@ -249,6 +305,8 @@ test('script: no requestPermission but deviceorientation exists -> listens; no s
   await q.tap();
   assert.equal(q.b.hidden, true);
   assert.equal(q.hasSensorListener(), false);
+  assert.equal(q.lvl.hidden, true);
+  assert.equal(q.posts.length, 0);
 });
 
 test('script: prefers-reduced-motion -> no Start button, no sensor, text shown', async () => {
@@ -256,13 +314,7 @@ test('script: prefers-reduced-motion -> no Start button, no sensor, text shown',
   assert.equal(p.b.hidden, true);
   await p.tap();
   assert.equal(p.permissionCalls.length, 0);
+  assert.equal(p.lvl.hidden, true);
+  assert.equal(p.posts.length, 0);
   assert.equal(p.text(), 'hallo');
-});
-
-test('script: text wider than the screen does not move', async () => {
-  const p = runPage('hallo', { permission: 'granted', viewport: 300, textWidth: 320 });
-  await p.tap();
-  p.tilt(30);
-  p.frame(20);
-  assert.equal(p.x(), 0);
 });
