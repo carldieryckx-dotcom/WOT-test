@@ -75,21 +75,24 @@ Een experimentele, minimalistische pagina met één tekst, die Carl vanuit de Cl
 
 ## Pong (laptop + iPhone via QR)
 
-- **Laptop:** `https://carldrx.io/pong` (ook `/pong/`). Zwart-wit: score bovenaan, het veld (canvas), jouw racket links, de CPU rechts. Rechtsonder een kleine QR-code met daaronder de controller-URL als platte tekst (voor als scannen faalt). Zodra de iPhone stuurt, wordt de QR-code vager. Geen titel, geen uitleg.
-- **iPhone:** scan de QR-code: `https://carldrx.io/pong/ctrl?room=<id>`. Zwart, alleen een knop **Start** en daarna een puntje op een verticaal lijntje dat met de kanteling meegaat en oplicht zolang het verzenden lukt. Tik ergens op het scherm om opnieuw te centreren.
+- **Laptop:** `https://carldrx.io/pong` (ook `/pong/`). Zwart-wit: score bovenaan, het veld (canvas), jouw racket links, de CPU rechts. Rechtsonder een kleine QR-code met daaronder de wachttekst *"Scan de QR en druk op Start op je iPhone."* en de controller-URL als platte tekst (voor als scannen faalt). Zodra het spel loopt, verdwijnt de wachttekst en wordt de QR-code vager. Geen titel.
+- **iPhone:** scan de QR-code: `https://carldrx.io/pong/ctrl?room=<id>`. Zwart, alleen een knop **Start** (die het spel op de laptop start) en daarna een puntje op een verticaal lijntje dat met de kanteling meegaat en oplicht zolang het verzenden lukt. Tik ergens op het scherm om opnieuw te centreren.
 - **Kamer:** elke `GET /pong` maakt server-side een nieuwe kamer (16 URL-veilige tekens, 96 willekeurige bits) en zet het id in de pagina en in de QR-code. Er is dus geen aparte `POST /pong/room`. `HEAD` maakt geen kamer. Kamers staan alleen in het geheugen van `lab-mcp` (niets op schijf): een herstart wist ze, de laptop toont dan *"Kamer verlopen. Herlaad de pagina voor een nieuwe code."*
 - **Verlopen:** een kamer verloopt na 20 minuten zonder open stream én zonder input. Zolang het tabblad op de laptop open staat, blijft de kamer leven. Hooguit 100 kamers; is dat vol, dan valt de oudste kamer zonder open stream weg (zo kan niemand een spelende laptop buitensluiten door de pagina vaak te openen). Zijn alle 100 in gebruik: rustige `503`-pagina *"Even te druk"*.
-- **Spel:** de game-loop draait in de browser van de laptop (`requestAnimationFrame`); de server stuurt alleen de kanteling door. De bal stuitert op boven- en onderrand en op de rackets (hoek hangt af van waar hij de racket raakt, elke slag ~6 % sneller tot een maximum). Mist een racket de bal: punt voor de ander, korte pauze, nieuwe service in de richting van wie het punt verloor. De CPU volgt de bal met een begrensde snelheid (250 eenheden/s op een veld van 800 × 500) en is dus te verslaan. Geen geluid, geen power-ups.
-- **Controller weg:** ~1,5 s geen `tilt`: jouw racket blijft staan waar hij is (de bal en de CPU spelen gewoon door).
-- **`prefers-reduced-motion: reduce`:** laptop: veld en score worden één keer getekend, de bal beweegt niet (spel staat stil), de QR-code werkt gewoon. iPhone: geen Start-knop, geen sensor, geen POST, alleen *"Kantelen staat uit."*
+- **Start pas na Start:** bij het openen van `/pong` staat het spel in de wacht: score `0 0`, veld en rackets zichtbaar, geen bal, geen service, de CPU staat stil en losse `tilt` zonder voorafgaande `start` wordt genegeerd. Pas een **geslaagde** Start op de iPhone (na toestemming; de server antwoordt `204`) stuurt `event: start` naar de kamer; dan volgt na 0,9 s de eerste service.
+- **Spel:** de game-loop draait in de browser van de laptop (`requestAnimationFrame`); de server stuurt alleen Start en de kanteling door. De bal stuitert op boven- en onderrand en op de rackets (hoek hangt af van waar hij de racket raakt, elke slag ~6 % sneller tot een maximum). Mist een racket de bal: punt voor de ander, korte pauze, nieuwe service in de richting van wie het punt verloor. De CPU volgt de bal met een begrensde snelheid (250 eenheden/s op een veld van 800 × 500) en is dus te verslaan. Geen geluid, geen power-ups.
+- **Vloeiend racket:** een `tilt` zet alleen het **doel** van je racket. Elk frame glijdt het racket naar dat doel met frame-rate-onafhankelijke exponentiële smoothing, `pos += (doel − pos) × (1 − e^(−dt/τ))` met **τ = 75 ms** (na 75 ms is ~63 % van de afstand afgelegd, na ~225 ms ~95 %), plus een snelheidslimiet van 3000 eenheden/s als vangnet. Tussen twee events blijft het doel staan; het racket komt daar tot rust. Een laat of haperend event geeft dus geen sprong, alleen een nieuw doel. `dt` is per frame begrensd op 100 ms (tab op de achtergrond: geen teleport) en wordt in stapjes van ≤ 8 ms gesimuleerd.
+- **Controller weg:** ~1,5 s geen `tilt`, of de stream van de laptop valt weg: terug in de wacht. De bal gaat terug naar het midden en staat stil, de CPU staat stil, geen nieuwe service, de wachttekst verschijnt weer. De **score blijft**; een nieuwe Start in dezelfde kamer speelt het onderbroken punt opnieuw (zelfde servicekant). Herverbindt de stream van de laptop terwijl de iPhone nog speelt (Start gedrukt en input in de laatste seconde), dan stuurt de server meteen opnieuw `event: start`, zodat een korte hapering niet blijft hangen.
+- **`prefers-reduced-motion: reduce`:** laptop: veld en score worden één keer getekend, de bal beweegt niet (spel staat stil), de QR-code werkt gewoon. Het spel start niet (ook niet na Start). iPhone: geen Start-knop, geen sensor, geen POST, alleen *"Kantelen staat uit."*
 - **Asje: `beta`** (voor-/achterover kantelen). In portrait voelt dat het natuurlijkst voor een racket die op en neer gaat: kantel de bovenkant van je af = racket omhoog, naar je toe = omlaag. Links/rechts (`gamma`) zou een zijwaartse beweging naar een verticale omzetten. Omdat iedereen de telefoon anders vasthoudt, telt `beta` **relatief tot de houding bij de eerste meting na Start** (tik op het scherm om te hercentreren). 25° kantelen = racket van het midden tot de rand.
-- **Verzenden (iPhone):** low-pass (`0.8 × vorige + 0.2 × nieuw`) in `requestAnimationFrame`, begrensd tot [-90, 90], `POST /pong/input` hooguit elke 50 ms (~20/s) zolang de waarde > 0,2° verandert en minstens elke 250 ms als keepalive (ruim binnen de 1,5 s van de laptop). Hooguit 2 verzoeken tegelijk onderweg. Krijgt de iPhone `404` (kamer weg), dan stopt hij en toont hij *"Kamer verlopen. Scan de QR opnieuw."* Geweigerd of geen sensor: geen POST, *"Kantelen staat uit."*
+- **Verzenden (iPhone):** Start (na toestemming) stuurt eerst `{"room","start":true}`; pas na `204` begint het verzenden. Daarna low-pass (`0.8 × vorige + 0.2 × nieuw`) in `requestAnimationFrame`, begrensd tot [-90, 90], en rustig en regelmatig `POST /pong/input` elke 33 ms (**~30/s**), ook als de waarde niet verandert (dat is meteen de keepalive). Geen burst-en-stilte meer. Hooguit 2 verzoeken tegelijk onderweg. Stond de pagina meer dan 1 s stil (scherm vergrendeld, Safari op de achtergrond) of lukte 1,5 s lang geen enkele POST: de iPhone stopt met sturen en toont **Start** opnieuw (*"Gepauzeerd. Druk op Start om verder te spelen."*); Start hercentreert en hervat. Krijgt de iPhone `404` (kamer weg), dan stopt hij en toont hij *"Kamer verlopen. Scan de QR opnieuw."* Geweigerd of geen sensor: geen POST, *"Kantelen staat uit."*
 - **Ongeldige of verlopen kamer op `/pong/ctrl`:** `404` met één rustige zin, zonder script.
 
 ### `POST /pong/input`
 
-- Body: JSON `{"room":"<id>","beta":<number>}`, `Content-Type: application/json` (anders `415`), max. 256 bytes (anders `413`). Ongeldig id of geen eindig getal: `400`. Geldig maar onbekend of verlopen id: `404`. Anders `204` zonder body.
-- `beta` wordt begrensd tot [-90, 90] en afgerond op 1 decimaal en gaat als `event: tilt` naar de streams van **die ene kamer**. Zelfde waarde binnen 250 ms: niet opnieuw uitgezonden.
+- Body: JSON `{"room":"<id>","beta":<number>}` of `{"room":"<id>","start":true}`, `Content-Type: application/json` (anders `415`), max. 256 bytes (anders `413`). Ongeldig id, geen eindig getal, of `start` naast `beta`: `400`. Geldig maar onbekend of verlopen id: `404`. Anders `204` zonder body.
+- `beta` wordt begrensd tot [-90, 90] en afgerond op 1 decimaal en gaat als `event: tilt` naar de streams van **die ene kamer**. Zonder buffering of batching: elke nieuwe waarde gaat meteen door. Zelfde waarde binnen 250 ms: niet opnieuw uitgezonden (ruim binnen de 1,5 s van de laptop).
+- `start: true` gaat als `event: start` naar de streams van die kamer.
 - Rate limit: 40 verzoeken per seconde per IP, daarboven `429` met `Retry-After: 1`. `CF-Connecting-IP`/`X-Forwarded-For` alleen vertrouwd van `127.0.0.1`.
 - Geen CORS-headers, `Cache-Control: no-store`, `X-Robots-Tag: noindex`. Alleen `POST` (anders `405`).
 - **Afweging:** zelfde als `/lab/tilt`: publiek, geen geheim, geen Access. Wie een kamer-id kent (staat alleen op het scherm van de laptop), kan in die kamer de linkerracket bewegen, meer niet. Ids zijn willekeurig (96 bits) en niet te raden; niets linkt naar `/pong`, alles is `noindex`. Clamp, rate limit, kleine body en alleen `application/json` (geen formulier- of `text/plain`-POST van een andere site zonder CORS-preflight).
@@ -99,6 +102,9 @@ Een experimentele, minimalistische pagina met één tekst, die Carl vanuit de Cl
 - Eigen SSE-stream per kamer, los van `/lab/events` (de `/lab`-tekst en `/lab/tilt` komen hier nooit op, Pong-input nooit op `/lab/events`):
   ```
   retry: 3000
+
+  event: start
+  data: {}
 
   event: tilt
   data: {"beta":-12.3}
@@ -117,11 +123,11 @@ Een experimentele, minimalistische pagina met één tekst, die Carl vanuit de Cl
 
 ### Testen
 
-1. Open `https://carldrx.io/pong` op de laptop. Je ziet het veld, de score `0 0` en rechtsonder een QR-code met de URL eronder.
+1. Open `https://carldrx.io/pong` op de laptop. Je ziet het veld, de score `0 0`, geen bal, en rechtsonder een QR-code met *"Scan de QR en druk op Start op je iPhone."* en de URL eronder. Er komt geen service.
 2. Scan de QR-code met de camera van de iPhone en open de link in Safari.
-3. Houd de iPhone rechtop zoals je hem wilt vasthouden, tik **Start** en kies **Sta toe**.
-4. Kantel de bovenkant van je af: je racket (links op de laptop) gaat omhoog; naar je toe: omlaag. Het puntje op de iPhone beweegt mee en licht op terwijl hij verstuurt.
-5. Leg de iPhone weg: na ~1,5 s blijft je racket staan. Tik op het iPhone-scherm om opnieuw te centreren.
+3. Houd de iPhone rechtop zoals je hem wilt vasthouden, tik **Start** en kies **Sta toe**. Op de laptop verdwijnt de wachttekst en na 0,9 s komt de eerste service.
+4. Kantel de bovenkant van je af: je racket (links op de laptop) gaat omhoog; naar je toe: omlaag, vloeiend, ook als het wifi even hapert. Het puntje op de iPhone beweegt mee en licht op terwijl hij verstuurt. Tik op het iPhone-scherm om opnieuw te centreren.
+5. Vergrendel de iPhone: na ~1,5 s staat het spel op de laptop weer in de wacht (bal weg, CPU stil, score blijft). Ontgrendel en tik **Start**: het punt wordt opnieuw gespeeld.
 6. Herlaad de laptop: nieuwe kamer en nieuwe QR-code; de oude iPhone-pagina meldt na een tijdje *"Kamer verlopen"* (pas als die kamer verlopen is).
 
 - **Caddy:** `@pong` (`/pong`, `/pong/`, `/pong/ctrl`, `/pong/ctrl/`, `/pong/input`) en apart `@pongEvents` (`/pong/events`, met `flush_interval -1`, zonder encode), zie `server/deploy/Caddyfile.example`.

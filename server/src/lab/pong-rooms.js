@@ -7,7 +7,14 @@
 //   retry: 3000                      once, at connect
 //   event: tilt
 //   data: {"beta":-12.3}             controller tilt relative to its start position, clamped to [-90, 90]
+//   event: start
+//   data: {}                         the controller pressed Start (after permission): play / resume
 //   : ping                           SSE comment every ~25 s
+//
+// Tilt is relayed as soon as it arrives (no batching). The same rounded value as the previous event
+// is skipped unless INPUT_REPEAT_MS ago, which stays well below the laptop's idle timeout (PONG_IDLE_MS).
+// A laptop stream that (re)connects while the controller is live (Start pressed and input within
+// LIVE_MS) gets `event: start` right away, so a short SSE hiccup does not leave the game paused.
 //
 // A room expires after ROOM_TTL_MS without an open stream and without input. When MAX_ROOMS is reached,
 // the oldest room without an open stream is evicted (so opening /pong many times cannot lock out a
@@ -22,6 +29,8 @@ export const ROOM_MAX_CLIENTS = 4;
 export const ROOM_HEARTBEAT_MS = 25_000;
 /** Same rounded value as the previous event of this room is skipped, unless this long ago (liveness tick). */
 export const INPUT_REPEAT_MS = 250;
+/** Controller counts as live this long after its last input (for a start on stream reconnect). */
+export const LIVE_MS = 1000;
 const MAX_QUEUED_BYTES = 64 * 1024;
 
 /** 16 URL-safe characters (96 random bits). */
@@ -30,6 +39,7 @@ export const isRoomId = (s) => typeof s === 'string' && ROOM_ID.test(s);
 export const newRoomId = () => crypto.randomBytes(12).toString('base64url');
 
 export const pongTiltEvent = (beta) => `event: tilt\ndata: ${safeJson({ beta })}\n\n`;
+export const PONG_START_EVENT = 'event: start\ndata: {}\n\n';
 
 /**
  * @param {{now?: () => number, ttlMs?: number, maxRooms?: number, maxClients?: number, heartbeatMs?: number}} [opts]
@@ -41,7 +51,7 @@ export function createPongRooms({
   maxClients = ROOM_MAX_CLIENTS,
   heartbeatMs = ROOM_HEARTBEAT_MS,
 } = {}) {
-  /** @type {Map<string, {id: string, clients: Set<any>, active: number, last: {beta: number, at: number} | null}>} */
+  /** @type {Map<string, {id: string, clients: Set<any>, active: number, last: {beta: number, at: number} | null, started: boolean, inputAt: number}>} */
   const rooms = new Map();
   let timer = null;
   let streams = 0;
@@ -76,7 +86,7 @@ export function createPongRooms({
     }
     let id;
     do id = newRoomId(); while (rooms.has(id));
-    rooms.set(id, { id, clients: new Set(), active: now(), last: null });
+    rooms.set(id, { id, clients: new Set(), active: now(), last: null, started: false, inputAt: -Infinity });
     return id;
   }
 
@@ -129,6 +139,7 @@ export function createPongRooms({
     res.writeHead(200, SSE_HEADERS);
     res.flushHeaders?.();
     res.write('retry: 3000\n\n');
+    if (room.started && room.active - room.inputAt < LIVE_MS) res.write(PONG_START_EVENT);
     ensureHeartbeat();
     return 'ok';
   }
@@ -139,11 +150,24 @@ export function createPongRooms({
     if (!room) return false;
     const t = now();
     room.active = t;
+    room.inputAt = t;
     if (!room.last || room.last.beta !== beta || t - room.last.at >= INPUT_REPEAT_MS) {
       room.last = { beta, at: t };
       const chunk = pongTiltEvent(beta);
       for (const res of room.clients) if (res.headersSent) write(room, res, chunk);
     }
+    return true;
+  }
+
+  /** Relays Start from the controller. Returns false for an unknown or expired room. */
+  function start(id) {
+    const room = get(id);
+    if (!room) return false;
+    const t = now();
+    room.active = t;
+    room.inputAt = t;
+    room.started = true;
+    for (const res of room.clients) if (res.headersSent) write(room, res, PONG_START_EVENT);
     return true;
   }
 
@@ -162,6 +186,7 @@ export function createPongRooms({
     has: (id) => get(id) !== null,
     connect,
     input,
+    start,
     closeAll,
     get size() { return rooms.size; },
     get streams() { return streams; },

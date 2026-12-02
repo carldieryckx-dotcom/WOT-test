@@ -9,9 +9,9 @@ import path from 'node:path';
 import { createLabHandler, publicOrigin, PONG_RATE_LIMIT, PONG_BODY_LIMIT } from '../src/lab/app.js';
 import { createStore } from '../src/lab/store.js';
 import { createPong } from '../src/lab/pong-game.js';
-import { renderPongCtrlPage, renderPongPage } from '../src/lab/pong.js';
+import { renderPongCtrlPage, renderPongPage, PONG_WAIT_TEXT } from '../src/lab/pong.js';
 import { qrMatrix, qrSvg } from '../src/lab/qr.js';
-import { isRoomId } from '../src/lab/pong-rooms.js';
+import { isRoomId, LIVE_MS } from '../src/lab/pong-rooms.js';
 
 const SECRET = 'test-lab-secret-0123456789abcdef0123456789'; // dummy, only for tests
 
@@ -62,7 +62,7 @@ async function openStream(url) {
   }
   const blocks = (type) => buf.split('\n\n').filter((b) => new RegExp(`(^|\\n)event: ${type}\\n`).test(b));
   const data = (type) => blocks(type).map((b) => JSON.parse(/^data: (.*)$/m.exec(b)[1]));
-  return { res, until, data, close: () => ac.abort(), get raw() { return buf; } };
+  return { res, until, data, blocks, close: () => ac.abort(), get raw() { return buf; } };
 }
 
 const PAGE_CHECKS = (res) => {
@@ -102,6 +102,8 @@ test('GET /pong: new room per GET, headers, CSP nonce, inline SVG QR to the cont
       const urls = html.match(/https?:\/\/[^\s"'<)]+/g);
       assert.deepEqual([...new Set(urls)].sort(), [ctrl, 'http://www.w3.org/2000/svg'].sort());
       assert.ok(html.includes("new EventSource('/pong/events?room='+encodeURIComponent(room))"));
+      assert.ok(html.includes(`<p id="w">${PONG_WAIT_TEXT}</p>`)); // waiting line next to the QR
+      assert.equal(PONG_WAIT_TEXT, 'Scan de QR en druk op Start op je iPhone.');
       assert.doesNotMatch(html, /\/lab\/events|\/lab\/tilt/);
     }
     assert.equal(rooms.size, 3);
@@ -438,6 +440,71 @@ test('QR: the vendored encoder ships with its MIT license and makes no network c
   assert.doesNotMatch(src, /\bfetch\(|XMLHttpRequest|\bimport\s*\(|require\(/);
 });
 
+test('POST /pong/input start:true -> event: start in that room only; bad combinations 400; unknown room 404', async () => {
+  const lab = await startLab();
+  try {
+    const room = await lab.newRoom();
+    const other = await lab.newRoom();
+    const s = await openStream(`${lab.base}/pong/events?room=${room}`);
+    const o = await openStream(`${lab.base}/pong/events?room=${other}`);
+    await s.until((b) => b.startsWith('retry'), 'retry');
+    await o.until((b) => b.startsWith('retry'), 'retry');
+    assert.ok(!s.raw.includes('event: start')); // nothing before Start
+    const res = await input(lab.base, { room, start: true });
+    assert.equal(res.status, 204);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    await s.until(() => s.blocks('start').length === 1, 'start');
+    assert.match(s.raw, /\nevent: start\ndata: \{\}\n\n/);
+    assert.equal(s.data('tilt').length, 0);
+    for (const body of [{ room, start: false }, { room, start: 'yes' }, { room, start: 1 }, { room, start: true, beta: 1 },
+      { room, beta: 1, start: false }, { start: true }, { room: 'short', start: true }]) {
+      assert.equal((await input(lab.base, body)).status, 400, JSON.stringify(body));
+    }
+    assert.equal((await input(lab.base, { room: 'AAAAAAAAAAAAAAAA', start: true })).status, 404);
+    assert.equal((await input(lab.base, { room, start: true }, { type: 'text/plain' })).status, 415);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(s.blocks('start').length, 1);
+    assert.ok(!o.raw.includes('event: start'));
+    s.close();
+    o.close();
+  } finally {
+    await lab.stop();
+  }
+});
+
+test('stream reconnect: event: start again only while the controller is live (Start pressed, input < 1 s)', async () => {
+  let t = 1_000_000;
+  const lab = await startLab({ now: () => t });
+  try {
+    const room = await lab.newRoom();
+    const a = await openStream(`${lab.base}/pong/events?room=${room}`);
+    await a.until((b) => b.startsWith('retry'), 'retry');
+    assert.ok(!a.raw.includes('event: start')); // no Start yet
+    assert.equal((await input(lab.base, { room, beta: 3 })).status, 204); // tilt alone does not count
+    const b0 = await openStream(`${lab.base}/pong/events?room=${room}`);
+    await b0.until((b) => b.startsWith('retry'), 'retry');
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(!b0.raw.includes('event: start'));
+    b0.close();
+    assert.equal((await input(lab.base, { room, start: true })).status, 204);
+    t += 10;
+    assert.equal((await input(lab.base, { room, beta: 4 })).status, 204);
+    t += LIVE_MS - 20;
+    const b1 = await openStream(`${lab.base}/pong/events?room=${room}`);
+    await b1.until((b) => b.includes('event: start'), 'start on reconnect');
+    b1.close();
+    t += 100; // controller silent for > LIVE_MS
+    const b2 = await openStream(`${lab.base}/pong/events?room=${room}`);
+    await b2.until((b) => b.startsWith('retry'), 'retry');
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(!b2.raw.includes('event: start'));
+    b2.close();
+    a.close();
+  } finally {
+    await lab.stop();
+  }
+});
+
 // ---- game core ----
 
 function seeded(seed) {
@@ -445,15 +512,27 @@ function seeded(seed) {
   return () => ((x = (x * 1664525 + 1013904223) >>> 0) / 2 ** 32);
 }
 
-test('game: serve after a pause, ball bounces off the walls and stays in the field vertically', () => {
+test('game: waits without serve, CPU or player input until start(); then serves', () => {
   const g = createPong({ random: seeded(1) });
-  assert.equal(g.state().serving, true);
-  g.step(100);
-  assert.equal(g.state().vx, 0);
-  for (let i = 0; i < 10; i++) g.step(100);
+  const st0 = g.state();
+  assert.equal(st0.playing, false);
+  g.setTarget(0); // ignored while waiting
+  for (let i = 0; i < 600; i++) g.step(16); // ~10 s
   const st = g.state();
-  assert.equal(st.serving, false);
-  assert.ok(Math.abs(st.vx) > 0);
+  assert.equal(st.playing, false);
+  assert.equal(st.serving, true);
+  assert.deepEqual([st.bx, st.by, st.vx, st.vy, st.py, st.cy, st.player, st.cpu], [st0.bx, st0.by, 0, 0, st0.py, st0.cy, 0, 0]);
+  g.start();
+  g.step(100);
+  assert.equal(g.state().vx, 0); // serve pause of 0.9 s
+  for (let i = 0; i < 10; i++) g.step(100);
+  assert.equal(g.state().serving, false);
+  assert.ok(Math.abs(g.state().vx) > 0);
+});
+
+test('game: ball bounces off the walls and stays in the field vertically', () => {
+  const g = createPong({ random: seeded(1) });
+  g.start();
   for (let i = 0; i < 2000; i++) {
     g.step(16);
     const s = g.state();
@@ -463,25 +542,103 @@ test('game: serve after a pause, ball bounces off the walls and stays in the fie
   }
 });
 
+test('game: pause() mid-rally -> ball back to the centre and still, CPU still, score kept; start() replays the point', () => {
+  const g = createPong({ random: seeded(5) });
+  g.start();
+  g.setTarget(100);
+  for (let i = 0; i < 90; i++) g.step(16);
+  assert.equal(g.state().serving, false);
+  g.pause();
+  const p = g.state();
+  assert.equal(p.playing, false);
+  assert.equal(p.serving, true);
+  assert.deepEqual([p.bx, p.by, p.vx, p.vy], [p.w / 2, p.h / 2, 0, 0]);
+  for (let i = 0; i < 300; i++) g.step(16);
+  const q = g.state();
+  assert.deepEqual([q.bx, q.by, q.cy, q.py, q.player, q.cpu], [p.bx, p.by, p.cy, p.py, p.player, p.cpu]); // nothing moves
+  g.start();
+  for (let i = 0; i < 70; i++) g.step(16);
+  assert.ok(Math.abs(g.state().vx) > 0);
+});
+
 test('game: a player who tracks the ball beats the CPU; an idle player loses points', () => {
   const g = createPong({ random: seeded(7) });
+  g.start();
   for (let i = 0; i < 60 * 120; i++) {
     g.setTarget(g.state().by);
     g.step(1000 / 60);
   }
   const st = g.state();
   assert.ok(st.player >= 1, `player ${st.player}`);
-  assert.equal(st.cpu, 0);
+  assert.ok(st.player > st.cpu, `player ${st.player} cpu ${st.cpu}`);
 
   const idle = createPong({ random: seeded(3) });
+  idle.start();
   for (let i = 0; i < 60 * 60; i++) idle.step(1000 / 60);
   assert.ok(idle.state().cpu >= 1);
 });
 
-test('game: no target (controller gone) -> the player paddle stays where it is; long frames are capped', () => {
+test('game: exponential smoothing (tau 75 ms) between two targets, frame-rate independent, no jumps', () => {
+  const TAU = 75;
   const g = createPong({ random: seeded(2) });
+  g.start();
+  const y0 = g.state().py; // 250
+  g.setTarget(y0 - 150);
+  let prev = y0;
+  const steps = [];
+  for (let i = 1; i <= 30; i++) {
+    g.step(1000 / 60);
+    const y = g.state().py;
+    const expected = (y0 - 150) + 150 * Math.exp(-(i * 1000 / 60) / TAU);
+    assert.ok(Math.abs(y - expected) < 1e-6, `frame ${i}: ${y} vs ${expected}`);
+    steps.push(prev - y);
+    prev = y;
+  }
+  // smooth: every step smaller than the one before, the first one far from the full distance
+  assert.ok(steps[0] < 150 * 0.21, `first step ${steps[0]}`);
+  for (let i = 1; i < steps.length; i++) assert.ok(steps[i] < steps[i - 1]);
+  // same path at 144 Hz and at 30 Hz
+  const at = (hz, ms) => { const h = createPong({ random: seeded(2) }); h.start(); h.setTarget(100); for (let i = 0; i < ms * hz / 1000; i++) h.step(1000 / hz); return h.state().py; };
+  assert.ok(Math.abs(at(144, 250) - at(30, 300)) > 1); // sanity: the time matters
+  assert.ok(Math.abs(at(144, 500) - at(30, 500)) < 0.01);
+  assert.ok(Math.abs(at(60, 500) - at(30, 500)) < 0.01);
+  // it settles exactly on the target and stays there while no new target comes in
+  for (let i = 0; i < 120; i++) g.step(1000 / 60);
+  assert.equal(g.state().py, y0 - 150);
+});
+
+test('game: a late or stuttering update only moves the target; no jump on any frame', () => {
+  const g = createPong({ random: seeded(8) });
+  g.start();
+  const k = 1 - Math.exp(-(1000 / 60) / 75); // max share of the distance per 60 Hz frame
+  let target = 250;
+  let late = 0;
+  for (let f = 0; f < 600; f++) {
+    // bursty input: sometimes 3 events in one frame, sometimes nothing for 400 ms, big swings
+    if (late > 0) late -= 1;
+    else if (f % 37 === 0) late = 24;
+    else if (f % 3 === 0) { target = 40 + ((f * 97) % 420); g.setTarget(target - 5); g.setTarget(target); }
+    const before = g.state().py;
+    g.step(1000 / 60);
+    const after = g.state().py;
+    const goal = Math.max(40, Math.min(460, target));
+    // (+0.01: within 0.01 units of the target it snaps onto it)
+    assert.ok(Math.abs(after - before) <= Math.abs(goal - before) * k + 0.01, `frame ${f}: jumped ${after - before}`);
+    assert.ok(Math.abs(after - before) <= 3000 / 60 + 1e-9); // safety net
+  }
+});
+
+test('game: a huge dt (hidden tab) is capped, the paddle does not teleport; null target = stay put', () => {
+  const g = createPong({ random: seeded(2) });
+  g.start();
   g.setTarget(0);
-  for (let i = 0; i < 30; i++) g.step(16);
+  g.step(1e9); // only 100 ms are simulated
+  const y = g.state().py;
+  const expected = 40 + 210 * Math.exp(-100 / 75);
+  assert.ok(Math.abs(y - expected) < 1e-6, `${y} vs ${expected}`);
+  assert.ok(y > 40 + 50, 'not at the target in one go');
+  assert.equal(g.state().serving, true); // 100 ms < serve pause
+  for (let i = 0; i < 60; i++) g.step(16);
   const top = g.state().py;
   assert.equal(top, g.state().ph / 2);
   g.setTarget(null);
@@ -490,9 +647,9 @@ test('game: no target (controller gone) -> the player paddle stays where it is; 
   g.setTarget(NaN);
   g.step(16);
   assert.equal(g.state().py, top);
-  const h = createPong({ random: seeded(4) });
-  h.step(1e9); // a tab that was hidden for ages: only 100 ms are simulated
-  assert.equal(h.state().serving, true);
+  g.step(-5);
+  g.step('x');
+  assert.equal(g.state().py, top);
 });
 
 // ---- controller script against a fake DOM ----
@@ -523,6 +680,7 @@ function runCtrl({ reduced = false, permission = 'granted', noSensor = false } =
     matchMedia: (q) => ({ matches: reduced && /prefers-reduced-motion: reduce/.test(q) }),
     addEventListener: (type, fn) => { winListeners[type] = fn; },
     screen: {},
+    performance: { now: () => clockMs },
   };
   const document = {
     body: { getAttribute: (k) => (k === 'data-room' ? room : null), addEventListener: (type, fn) => type === 'click' && bodyClicks.push(fn) },
@@ -530,8 +688,10 @@ function runCtrl({ reduced = false, permission = 'granted', noSensor = false } =
   };
   const posts = [];
   let status = 204;
+  let hang = false;
   const fakeFetch = (url, opts) => {
     posts.push({ url, opts, body: JSON.parse(opts.body) });
+    if (hang) return new Promise(() => {});
     return Promise.resolve({ ok: status < 300, status });
   };
   const performance = { now: () => clockMs };
@@ -542,39 +702,46 @@ function runCtrl({ reduced = false, permission = 'granted', noSensor = false } =
   return {
     room, b, lvl, dot, dotClasses, posts, permissionCalls, msg: () => msg,
     setStatus: (s) => { status = s; },
+    setHang: (h) => { hang = h; },
     tap: async () => { for (const fn of clicks) fn(); await flush(); },
     tapScreen: () => bodyClicks.forEach((fn) => fn({ target: {} })),
     tilt: (beta) => winListeners.deviceorientation && winListeners.deviceorientation({ beta }),
     hasSensorListener: () => typeof winListeners.deviceorientation === 'function',
     run: async (n) => { for (let i = 0; i < n; i++) { const f = frames.shift(); clockMs += 1000 / 60; if (f) f(clockMs); await flush(); } },
+    sleep: (ms) => { clockMs += ms; }, // page frozen (screen locked): no frames, the clock runs on
     dotY: () => Number((/translate3d\(0,(-?[\d.]+)px/.exec(dot.style.transform) || [0, 0])[1]),
     pendingFrames: () => frames.length,
   };
 }
 
-test('controller: Start -> permission; beta relative to the start position, ~20/s plus keepalive, dot lights up', async () => {
+const tilts = (p) => p.posts.filter((x) => 'beta' in x.body);
+const starts = (p) => p.posts.filter((x) => x.body.start === true);
+
+test('controller: Start -> permission -> start POST first; beta relative to Start, steady ~30/s, dot lights up', async () => {
   const p = runCtrl();
   assert.equal(p.b.hidden, false);
   await p.tap();
   assert.equal(p.permissionCalls.length, 1);
   assert.equal(p.lvl.hidden, false);
-  p.tilt(50); // how the phone is held at Start = neutral
-  await p.run(5);
-  assert.ok(p.posts.length >= 1);
-  assert.deepEqual(p.posts[0].body, { room: p.room, beta: 0 });
+  assert.deepEqual(p.posts[0].body, { room: p.room, start: true });
   assert.equal(p.posts[0].url, '/pong/input');
   assert.equal(p.posts[0].opts.headers['Content-Type'], 'application/json');
   assert.equal(p.posts[0].opts.credentials, 'omit');
+  p.tilt(50); // how the phone is held at Start = neutral
+  await p.run(5);
+  assert.ok(tilts(p).length >= 1);
+  assert.deepEqual(tilts(p)[0].body, { room: p.room, beta: 0 });
   p.posts.length = 0;
   for (let i = 0; i < 60; i++) { p.tilt(50 - i * 0.5); await p.run(1); } // 1 s tilting forward
-  assert.ok(p.posts.length >= 15 && p.posts.length <= 21, `sent ${p.posts.length}`);
-  assert.ok(p.posts.every((x) => x.body.beta <= 0));
+  assert.ok(tilts(p).length >= 28 && tilts(p).length <= 31, `sent ${tilts(p).length}`);
+  assert.ok(tilts(p).every((x) => x.body.beta <= 0));
   assert.ok(p.dotY() < 0); // forward = up
   assert.ok(p.dotClasses.has('tx'));
   await p.run(300);
   p.posts.length = 0;
-  await p.run(60); // still: only keepalives
-  assert.ok(p.posts.length >= 3 && p.posts.length <= 5, `keepalives ${p.posts.length}`);
+  await p.run(60); // held still: still steady ~30/s (no burst-and-silence)
+  assert.ok(tilts(p).length >= 28 && tilts(p).length <= 31, `still ${tilts(p).length}`);
+  assert.equal(starts(p).length, 0);
   p.tilt(50 + 400); // wraps and clamps to [-90, 90]
   await p.run(400);
   assert.ok(p.posts.at(-1).body.beta >= -90 && p.posts.at(-1).body.beta <= 90);
@@ -584,18 +751,70 @@ test('controller: Start -> permission; beta relative to the start position, ~20/
   assert.equal(p.posts.at(-1).body.beta, 0);
 });
 
+test('controller: no tilt is sent until the start POST succeeded; failed start -> Start again', async () => {
+  const p = runCtrl();
+  p.setStatus(500);
+  await p.tap();
+  p.tilt(5);
+  await p.run(30);
+  assert.equal(tilts(p).length, 0);
+  assert.equal(starts(p).length, 1);
+  assert.equal(p.b.hidden, false);
+  assert.equal(p.msg(), 'Lukt niet. Druk opnieuw op Start.');
+  p.setStatus(204);
+  await p.tap();
+  assert.equal(p.permissionCalls.length, 1); // permission is asked only once
+  assert.equal(starts(p).length, 2);
+  assert.equal(p.b.hidden, true);
+  await p.run(10);
+  assert.ok(tilts(p).length >= 3);
+});
+
+test('controller: page frozen > 1 s or no successful POST for 1.5 s -> stops, Start again resumes (re-centred)', async () => {
+  const p = runCtrl();
+  await p.tap();
+  p.tilt(20);
+  await p.run(30);
+  p.sleep(5000); // screen locked
+  p.posts.length = 0;
+  await p.run(60);
+  assert.equal(p.posts.length, 0);
+  assert.equal(p.b.hidden, false);
+  assert.equal(p.msg(), 'Gepauzeerd. Druk op Start om verder te spelen.');
+  await p.tap();
+  assert.equal(starts(p).length, 1);
+  p.tilt(35); // new neutral after Start
+  await p.run(5);
+  assert.equal(tilts(p)[0].body.beta, 0);
+  // network gone: requests hang
+  p.setHang(true);
+  p.posts.length = 0;
+  await p.run(120);
+  assert.ok(p.posts.length <= 2, `in flight ${p.posts.length}`);
+  assert.equal(p.b.hidden, false);
+  assert.equal(p.msg(), 'Verbinding weg. Druk op Start om verder te spelen.');
+});
+
 test('controller: room gone (404) -> stops sending, short calm message', async () => {
   const p = runCtrl();
   await p.tap();
+  await p.run(2);
   p.setStatus(404);
   p.tilt(20);
   await p.run(10);
   const n = p.posts.length;
-  assert.ok(n >= 1 && n <= 2);
+  assert.ok(n >= 2 && n <= 4, `posts ${n}`);
   assert.equal(p.msg(), 'Kamer verlopen. Scan de QR opnieuw.');
   assert.equal(p.lvl.hidden, true);
+  assert.equal(p.b.hidden, true);
   await p.run(60);
   assert.equal(p.posts.length, n);
+  // 404 on the start POST itself
+  const q = runCtrl();
+  q.setStatus(404);
+  await q.tap();
+  assert.equal(q.msg(), 'Kamer verlopen. Scan de QR opnieuw.');
+  assert.equal(q.b.hidden, true);
 });
 
 test('controller: refused, no sensor or reduced motion -> no POST, one short line', async () => {
@@ -621,15 +840,16 @@ function runField({ reduced = false } = {}) {
   const room = 'AbCdEfGh_-012345';
   const html = renderPongPage({ room, ctrlUrl: `https://carldrx.io/pong/ctrl?room=${room}`, qr: '<svg></svg>', nonce: 'bm9uY2U=' });
   const src = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)[1];
-  const rects = [];
+  let rects = [];
   const ctx = { setTransform() {}, fillRect: (x, y, w, h) => rects.push({ x, y, w, h }), set fillStyle(_) {} };
   const cv = { getContext: () => ctx, clientWidth: 800, clientHeight: 500, width: 0, height: 0 };
   const text = (initial) => { let v = initial; return { get textContent() { return v; }, set textContent(x) { v = String(x); }, set innerHTML(_) { throw new Error('no innerHTML'); } }; };
   const sp = text('0');
   const sc = text('0');
   const n = text('');
+  const w = { hidden: false };
   const qClasses = new Set();
-  const q = { classList: { add: (k) => qClasses.add(k) } };
+  const q = { classList: { add: (k) => qClasses.add(k), remove: (k) => qClasses.delete(k) } };
   const frames = [];
   const sources = [];
   function EventSource(url) { this.url = url; this.readyState = 0; this.listeners = {}; sources.push(this); }
@@ -642,46 +862,110 @@ function runField({ reduced = false } = {}) {
     requestAnimationFrame: (fn) => frames.push(fn),
     matchMedia: (qq) => ({ matches: reduced && /prefers-reduced-motion: reduce/.test(qq) }),
     addEventListener() {},
+    performance: { now: () => clockMs },
   };
   const document = {
     body: { getAttribute: (k) => (k === 'data-room' ? room : null) },
-    getElementById: (id) => ({ f: cv, sp, sc, q, n })[id] || null,
+    getElementById: (id) => ({ f: cv, sp, sc, q, w, n })[id] || null,
   };
   new Function('window', 'document', 'EventSource', 'performance', src)(window, document, EventSource, { now: () => clockMs });
-  // the left paddle is the 10-wide rect at x = 24
-  const paddle = () => rects.filter((r) => r.x === 24 && r.w === 10).at(-1);
+  const last = () => { const i = rects.map((r) => r.w === 800 && r.h === 500).lastIndexOf(true); return rects.slice(i); };
+  // the left paddle is the 10-wide rect at x = 24, the CPU the 10-wide one at x = 766, the ball the 12x12 one
+  const paddle = () => last().filter((r) => r.x === 24 && r.w === 10).at(-1);
+  const cpu = () => last().filter((r) => r.x === 766 && r.w === 10).at(-1);
+  const ball = () => last().find((r) => r.w === 12 && r.h === 12) || null;
   return {
-    sources, n, q, qClasses, sp, sc, paddle, pendingFrames: () => frames.length,
-    frame: (k = 1) => { for (let i = 0; i < k; i++) { const f = frames.shift(); clockMs += 1000 / 60; if (f) f(clockMs); } },
+    sources, n, q, w, qClasses, sp, sc, paddle, cpu, ball, pendingFrames: () => frames.length,
+    frame: (k = 1) => { for (let i = 0; i < k; i++) { const f = frames.shift(); clockMs += 1000 / 60; if (f) f(clockMs); rects = rects.slice(-40); } },
+    start: () => sources[0].listeners.start({ data: '{}' }),
     tilt: (beta) => sources[0].listeners.tilt({ data: JSON.stringify({ beta }) }),
   };
 }
 
-test('laptop script: room stream, tilt moves the left paddle, then it stays put without input; room gone -> note', () => {
+test('laptop script: waits (no ball, no serve, tilt ignored, waiting line) until event: start', () => {
   const p = runField();
   assert.equal(p.sources.length, 1);
   assert.equal(p.sources[0].url, '/pong/events?room=AbCdEfGh_-012345');
+  assert.equal(typeof p.sources[0].listeners.start, 'function');
   p.frame(2);
+  assert.equal(p.w.hidden, false);
+  assert.ok(!p.qClasses.has('live'));
   const mid = p.paddle().y;
-  p.tilt(-25); // forward = up, full range
+  const cpu0 = p.cpu().y;
+  for (let i = 0; i < 10; i++) { p.tilt(-25); p.frame(30); } // a loose tilt without start: nothing moves
+  assert.equal(p.paddle().y, mid);
+  assert.equal(p.cpu().y, cpu0);
+  assert.equal(p.ball(), null);
+  assert.equal(p.sp.textContent, '0');
+  assert.equal(p.sc.textContent, '0');
+  p.start();
+  p.frame(1);
+  assert.equal(p.w.hidden, true);
   assert.ok(p.qClasses.has('live'));
-  p.frame(30);
-  assert.equal(p.paddle().y, 0); // top of the field
+  let served = false;
+  for (let i = 0; i < 80 && !served; i++) { p.tilt(0); p.frame(1); served = p.ball() !== null; }
+  assert.ok(served, 'first serve after start');
+});
+
+test('laptop script: tilt glides the paddle (no jump), it rests on the target; controller gone -> waiting, score kept', () => {
+  const p = runField();
+  p.frame(1);
+  p.start();
+  const mid = p.paddle().y; // 210 (top edge)
+  p.tilt(-25); // forward = up, full range: target top edge 0
+  p.frame(1);
+  const first = mid - p.paddle().y;
+  assert.ok(first > 0 && first < 0.25 * mid, `first frame moved ${first}`);
+  for (let i = 0; i < 40; i++) { p.tilt(-25); p.frame(2); }
+  assert.equal(p.paddle().y, 0); // settles exactly on the target
   p.tilt(10);
-  p.frame(120); // > 1.5 s without new input: the paddle stopped somewhere and stays there
-  const stopped = p.paddle().y;
-  assert.equal(stopped, mid + 100); // centre 250 + 10/25 * 250 = 350, top edge 310
+  for (let i = 0; i < 30; i++) { p.tilt(10); p.frame(2); }
+  assert.ok(Math.abs(p.paddle().y - (mid + 100)) < 0.02, `${p.paddle().y}`); // centre 250 + 10/25 * 250 = 350, top edge 310
+  // no tilt for > 1.5 s: back to waiting; the paddle stays where it is, ball gone, CPU still
+  p.frame(100);
+  assert.equal(p.w.hidden, false);
+  assert.ok(!p.qClasses.has('live'));
+  assert.equal(p.ball(), null);
+  const rest = p.paddle().y;
+  const cpuRest = p.cpu().y;
+  p.tilt(-25); // ignored while waiting
   p.frame(60);
-  assert.equal(p.paddle().y, stopped);
+  assert.equal(p.paddle().y, rest);
+  assert.equal(p.cpu().y, cpuRest);
+  // a new start resumes
+  p.start();
+  p.frame(1);
+  assert.equal(p.w.hidden, true);
   p.tilt('x'); // ignored
+});
+
+test('laptop script: stream error -> waiting; room gone -> note', () => {
+  const p = runField();
+  p.frame(1);
+  p.start();
+  p.frame(2);
+  assert.equal(p.w.hidden, true);
+  p.sources[0].onerror(); // reconnecting
+  p.frame(1);
+  assert.equal(p.w.hidden, false);
+  assert.equal(p.n.textContent, '');
+  p.start(); // the server sends start again on reconnect while the controller is live
+  p.frame(1);
+  assert.equal(p.w.hidden, true);
   p.sources[0].readyState = 2;
   p.sources[0].onerror();
+  p.frame(1);
+  assert.equal(p.w.hidden, false);
   assert.equal(p.n.textContent, 'Kamer verlopen. Herlaad de pagina voor een nieuwe code.');
 });
 
-test('laptop script: prefers-reduced-motion -> field drawn once, no animation loop', () => {
+test('laptop script: prefers-reduced-motion -> field drawn once, no animation loop, start does not start it', () => {
   const p = runField({ reduced: true });
   assert.equal(p.pendingFrames(), 0);
   assert.ok(p.paddle());
   assert.equal(p.sp.textContent, '0');
+  assert.equal(p.w.hidden, false);
+  p.start();
+  assert.equal(p.pendingFrames(), 0);
+  assert.equal(p.w.hidden, false);
 });

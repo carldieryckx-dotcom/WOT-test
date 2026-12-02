@@ -29,7 +29,7 @@ export const TILT_RATE_WINDOW_MS = 1000;
 /** Same rounded gamma as the previous broadcast is skipped, unless this long ago (liveness tick for /lab). */
 export const TILT_REPEAT_MS = 250;
 export const PONG_BODY_LIMIT = 256;
-export const PONG_RATE_LIMIT = 40; // requests per second per IP on /pong/input (the controller sends ~20/s)
+export const PONG_RATE_LIMIT = 40; // requests per second per IP on /pong/input (the controller sends ~30/s)
 export const PONG_RATE_WINDOW_MS = 1000;
 export const DEFAULT_PUBLIC_ORIGIN = 'https://carldrx.io';
 
@@ -307,8 +307,9 @@ export function createLabHandler({
     if (result === 'full') return send(res, 503, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '30' }, 'Too many live connections');
   }
 
-  // POST /pong/input {"room":"<id>","beta":n}: same trade-off as /lab/tilt (public, no secret, clamped,
-  // rate limited, tiny body, only application/json, no CORS). It can only move a paddle in that one room.
+  // POST /pong/input {"room":"<id>","beta":n} or {"room":"<id>","start":true}: same trade-off as /lab/tilt
+  // (public, no secret, clamped, rate limited, tiny body, only application/json, no CORS). It can only move
+  // a paddle in, or start, the game in that one room.
   async function handlePongInput(req, res) {
     const plain = { 'Content-Type': 'text/plain; charset=utf-8' };
     if (req.method !== 'POST') return send(res, 405, { ...plain, Allow: 'POST' }, 'Method not allowed');
@@ -328,8 +329,12 @@ export function createLabHandler({
       body = null;
     }
     const room = body?.room;
+    if (isRoomId(room) && body.start === true && body.beta === undefined) {
+      if (!rooms.start(room)) return send(res, 404, plain, 'Not found');
+      return send(res, 204);
+    }
     let beta = body?.beta;
-    if (!isRoomId(room) || typeof beta !== 'number' || !Number.isFinite(beta)) return send(res, 400, plain, 'Bad request');
+    if (!isRoomId(room) || typeof beta !== 'number' || !Number.isFinite(beta) || body.start !== undefined) return send(res, 400, plain, 'Bad request');
     beta = Math.round(Math.max(-90, Math.min(90, beta)) * 10) / 10 || 0; // clamp, 1 decimal, no -0
     if (!rooms.input(room, beta)) return send(res, 404, plain, 'Not found');
     return send(res, 204);
