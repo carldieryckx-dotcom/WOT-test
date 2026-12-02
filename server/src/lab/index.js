@@ -5,6 +5,7 @@
 //   LAB_MCP_SECRET   required, min. 32 URL-safe characters (openssl rand -hex 32); never log it
 //   LAB_DATA_DIR     default /var/lib/lab   (text.txt lives here)
 //   LAB_PORT=8789  LAB_HOST=127.0.0.1
+//   LAB_PUBLIC_ORIGIN  default https://carldrx.io (controller URL in the Pong QR code)
 
 import http from 'node:http';
 import { loadConfig, createLabHandler } from './app.js';
@@ -19,7 +20,7 @@ try {
 }
 
 const store = createStore(config.dataDir);
-const handler = createLabHandler({ secret: config.secret, store });
+const handler = createLabHandler({ secret: config.secret, store, publicOrigin: config.publicOrigin });
 const server = http.createServer(handler);
 server.requestTimeout = 15_000;
 server.headersTimeout = 10_000;

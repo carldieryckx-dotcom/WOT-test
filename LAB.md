@@ -4,6 +4,7 @@ Een experimentele, minimalistische pagina met één tekst, die Carl vanuit de Cl
 
 - **Pagina:** `https://carldrx.io/lab` toont één tekstblok, gecentreerd, als platte tekst (HTML en markdown worden niet uitgevoerd, regeleinden blijven). Geen externe scripts of requests, licht/donker volgt `prefers-color-scheme`. Publiek leesbaar maar niet indexeerbaar (`X-Robots-Tag`, `<meta name="robots">`, `Cache-Control: no-store`) en er linkt niets naartoe. Geen tekst: een rustig streepje.
 - **Beweeg (iPhone als afstandsbediening):** `https://carldrx.io/lab/beweeg` (ook `/lab/beweeg/`) toont dezelfde tekst groot, wit op zwart en stil. Kantel je de iPhone, dan beweegt de tekst op `/lab` (bv. open op de laptop) live mee naar links/rechts. Zie [Beweeg](#beweeg-iphone-als-afstandsbediening).
+- **Pong:** `https://carldrx.io/lab/pong` op de laptop toont een eenvoudige Pong tegen de computer en een QR-code; de iPhone scant die en wordt de racket. Zie [Pong](#pong-laptop--iphone-via-qr).
 - **Connector:** `https://carldrx.io/mcp/<geheim>` is een MCP-server (Streamable HTTP, JSON-RPC over `POST`, antwoord in `application/json`) met twee tools:
   - `set_text(text)`: vervangt de tekst; lege string wist de pagina.
   - `get_text()`: geeft de huidige tekst terug.
@@ -72,22 +73,81 @@ Een experimentele, minimalistische pagina met één tekst, die Carl vanuit de Cl
 
 - **Caddy:** `/lab/beweeg`, `/lab/beweeg/` en `/lab/tilt` staan in de `@lab`-matcher (zie `server/deploy/Caddyfile.example`); zonder die regel valt het pad in de catch-all en geeft het 404 (of 405 van de statische site).
 
+## Pong (laptop + iPhone via QR)
+
+- **Laptop:** `https://carldrx.io/lab/pong` (ook `/lab/pong/`). Zwart-wit: score bovenaan, het veld (canvas), jouw racket links, de CPU rechts. Rechtsonder een kleine QR-code met daaronder de controller-URL als platte tekst (voor als scannen faalt). Zodra de iPhone stuurt, wordt de QR-code vager. Geen titel, geen uitleg.
+- **iPhone:** scan de QR-code: `https://carldrx.io/lab/pong/ctrl?room=<id>`. Zwart, alleen een knop **Start** en daarna een puntje op een verticaal lijntje dat met de kanteling meegaat en oplicht zolang het verzenden lukt. Tik ergens op het scherm om opnieuw te centreren.
+- **Kamer:** elke `GET /lab/pong` maakt server-side een nieuwe kamer (16 URL-veilige tekens, 96 willekeurige bits) en zet het id in de pagina en in de QR-code. Er is dus geen aparte `POST /lab/pong/room`. `HEAD` maakt geen kamer. Kamers staan alleen in het geheugen van `lab-mcp` (niets op schijf): een herstart wist ze, de laptop toont dan *"Kamer verlopen. Herlaad de pagina voor een nieuwe code."*
+- **Verlopen:** een kamer verloopt na 20 minuten zonder open stream én zonder input. Zolang het tabblad op de laptop open staat, blijft de kamer leven. Hooguit 100 kamers; is dat vol, dan valt de oudste kamer zonder open stream weg (zo kan niemand een spelende laptop buitensluiten door de pagina vaak te openen). Zijn alle 100 in gebruik: rustige `503`-pagina *"Even te druk"*.
+- **Spel:** de game-loop draait in de browser van de laptop (`requestAnimationFrame`); de server stuurt alleen de kanteling door. De bal stuitert op boven- en onderrand en op de rackets (hoek hangt af van waar hij de racket raakt, elke slag ~6 % sneller tot een maximum). Mist een racket de bal: punt voor de ander, korte pauze, nieuwe service in de richting van wie het punt verloor. De CPU volgt de bal met een begrensde snelheid (250 eenheden/s op een veld van 800 × 500) en is dus te verslaan. Geen geluid, geen power-ups.
+- **Controller weg:** ~1,5 s geen `tilt`: jouw racket blijft staan waar hij is (de bal en de CPU spelen gewoon door).
+- **`prefers-reduced-motion: reduce`:** laptop: veld en score worden één keer getekend, de bal beweegt niet (spel staat stil), de QR-code werkt gewoon. iPhone: geen Start-knop, geen sensor, geen POST, alleen *"Kantelen staat uit."*
+- **Asje: `beta`** (voor-/achterover kantelen). In portrait voelt dat het natuurlijkst voor een racket die op en neer gaat: kantel de bovenkant van je af = racket omhoog, naar je toe = omlaag. Links/rechts (`gamma`) zou een zijwaartse beweging naar een verticale omzetten. Omdat iedereen de telefoon anders vasthoudt, telt `beta` **relatief tot de houding bij de eerste meting na Start** (tik op het scherm om te hercentreren). 25° kantelen = racket van het midden tot de rand.
+- **Verzenden (iPhone):** low-pass (`0.8 × vorige + 0.2 × nieuw`) in `requestAnimationFrame`, begrensd tot [-90, 90], `POST /lab/pong/input` hooguit elke 50 ms (~20/s) zolang de waarde > 0,2° verandert en minstens elke 250 ms als keepalive (ruim binnen de 1,5 s van de laptop). Hooguit 2 verzoeken tegelijk onderweg. Krijgt de iPhone `404` (kamer weg), dan stopt hij en toont hij *"Kamer verlopen. Scan de QR opnieuw."* Geweigerd of geen sensor: geen POST, *"Kantelen staat uit."*
+- **Ongeldige of verlopen kamer op `/lab/pong/ctrl`:** `404` met één rustige zin, zonder script.
+
+### `POST /lab/pong/input`
+
+- Body: JSON `{"room":"<id>","beta":<number>}`, `Content-Type: application/json` (anders `415`), max. 256 bytes (anders `413`). Ongeldig id of geen eindig getal: `400`. Geldig maar onbekend of verlopen id: `404`. Anders `204` zonder body.
+- `beta` wordt begrensd tot [-90, 90] en afgerond op 1 decimaal en gaat als `event: tilt` naar de streams van **die ene kamer**. Zelfde waarde binnen 250 ms: niet opnieuw uitgezonden.
+- Rate limit: 40 verzoeken per seconde per IP, daarboven `429` met `Retry-After: 1`. `CF-Connecting-IP`/`X-Forwarded-For` alleen vertrouwd van `127.0.0.1`.
+- Geen CORS-headers, `Cache-Control: no-store`, `X-Robots-Tag: noindex`. Alleen `POST` (anders `405`).
+- **Afweging:** zelfde als `/lab/tilt`: publiek, geen geheim, geen Access. Wie een kamer-id kent (staat alleen op het scherm van de laptop), kan in die kamer de linkerracket bewegen, meer niet. Ids zijn willekeurig (96 bits) en niet te raden; niets linkt naar `/lab/pong`, alles is `noindex`. Clamp, rate limit, kleine body en alleen `application/json` (geen formulier- of `text/plain`-POST van een andere site zonder CORS-preflight).
+
+### `GET /lab/pong/events?room=<id>`
+
+- Eigen SSE-stream per kamer, los van `/lab/events` (de `/lab`-tekst en `/lab/tilt` komen hier nooit op, Pong-input nooit op `/lab/events`):
+  ```
+  retry: 3000
+
+  event: tilt
+  data: {"beta":-12.3}
+
+  : ping
+  ```
+- Headers zoals `/lab/events` (`text/event-stream`, `no-store`, `noindex`, `X-Accel-Buffering: no`). `: ping` elke 25 s. Hooguit 4 streams per kamer, daarboven `503` met `Retry-After: 30`. Onbekende, ontbrekende of verlopen kamer: `404`. Alleen `GET`.
+
+### QR-code
+
+- Server-side als inline SVG (geen `<img>`, geen `data:`-URL, dus de CSP hoeft geen `img-src` toe te laten). Geen CDN en geen request naar een QR-dienst.
+- Encoder: [`qrcode-generator`](https://github.com/kazuhikoarase/qrcode-generator) 2.0.4 van Kazuhiko Arase, **MIT**, ongewijzigd gevendored als `server/src/lab/qrcode.mjs` (licentie: `server/src/lab/qrcode.LICENSE`). `server/src/lab/qr.js` zet de matrix om naar één SVG-pad (foutcorrectie M, stille zone van 4 modules, zwart op wit).
+- De URL in de QR-code is `${LAB_PUBLIC_ORIGIN}/lab/pong/ctrl?room=<id>`. `LAB_PUBLIC_ORIGIN` is optioneel (standaard `https://carldrx.io`); lokaal testen met een iPhone op hetzelfde wifi kan met bv. `LAB_PUBLIC_ORIGIN=http://<ip-van-de-laptop>:8789 LAB_HOST=0.0.0.0` (let op: zonder https geeft iOS geen toegang tot de bewegingssensor).
+- Headers en CSP van beide pagina's: zoals `/lab` (nonce per response, `connect-src 'self'`, `noindex, nofollow, noarchive, nosnippet`, `no-store`, robots-meta).
+- Logs: `lab-mcp GET pong 200`, `lab-mcp GET pong-ctrl 200`, `lab-mcp POST pong-input 204`, `lab-mcp GET pong-events 200`; nooit de body, het kamer-id of de query.
+
+### Testen
+
+1. Open `https://carldrx.io/lab/pong` op de laptop. Je ziet het veld, de score `0 0` en rechtsonder een QR-code met de URL eronder.
+2. Scan de QR-code met de camera van de iPhone en open de link in Safari.
+3. Houd de iPhone rechtop zoals je hem wilt vasthouden, tik **Start** en kies **Sta toe**.
+4. Kantel de bovenkant van je af: je racket (links op de laptop) gaat omhoog; naar je toe: omlaag. Het puntje op de iPhone beweegt mee en licht op terwijl hij verstuurt.
+5. Leg de iPhone weg: na ~1,5 s blijft je racket staan. Tik op het iPhone-scherm om opnieuw te centreren.
+6. Herlaad de laptop: nieuwe kamer en nieuwe QR-code; de oude iPhone-pagina meldt na een tijdje *"Kamer verlopen"* (pas als die kamer verlopen is).
+
+- **Caddy:** `@pong` (`/lab/pong`, `/lab/pong/`, `/lab/pong/ctrl`, `/lab/pong/ctrl/`, `/lab/pong/input`) en apart `@pongEvents` (`/lab/pong/events`, met `flush_interval -1`, zonder encode), zie `server/deploy/Caddyfile.example`.
+
 ## Code
 
 | Bestand | Wat |
 | --- | --- |
 | `server/src/lab/index.js` | startpunt, `127.0.0.1:8789` (systemd: `lab-mcp.service`) |
-| `server/src/lab/app.js` | HTTP: routes (`/lab`, `/lab/beweeg`, `/lab/events`, `/lab/text`, `/lab/tilt`, `/mcp`), geheim, rate limits, body-limieten, logging |
+| `server/src/lab/app.js` | HTTP: routes (`/lab`, `/lab/beweeg`, `/lab/events`, `/lab/text`, `/lab/tilt`, `/lab/pong*`, `/mcp`), geheim, rate limits, body-limieten, logging |
 | `server/src/lab/mcp.js` | MCP/JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`, notificaties |
 | `server/src/lab/page.js` | HTML-template met inline CSS, escaping, het live-script en de CSP met nonce |
 | `server/src/lab/beweeg.js` | HTML-template van `/lab/beweeg` (iPhone-afstandsbediening, inline CSS/JS) |
 | `server/src/lab/typewriter.js` | typmachine-kern (DOM-vrij, ingevoegd in het live-script) |
 | `server/src/lab/live.js` | SSE-hub voor `/lab/events`: eerste event, `text`- en `tilt`-broadcast, heartbeat, limiet |
 | `server/src/lab/store.js` | lezen/schrijven van `text.txt` |
+| `server/src/lab/pong.js` | HTML-templates van `/lab/pong` (laptop) en `/lab/pong/ctrl` (iPhone), inline CSS/JS |
+| `server/src/lab/pong-game.js` | Pong-kern (DOM-vrij, ingevoegd in het laptop-script) |
+| `server/src/lab/pong-rooms.js` | kamers in het geheugen, SSE per kamer, verlopen, limieten |
+| `server/src/lab/qr.js` | QR-code als inline SVG |
+| `server/src/lab/qrcode.mjs` | gevendorde QR-encoder (qrcode-generator 2.0.4, MIT; licentie in `qrcode.LICENSE`) |
 | `server/test/lab.test.js` | tests (dummy-geheim, tijdelijke map) |
 | `server/test/lab-typewriter.test.js` | tests van het typmachine-effect |
 | `server/test/lab-beweeg.test.js` | tests van `/lab/beweeg` (HTTP + script tegen een nep-DOM) |
 | `server/test/lab-tilt.test.js` | tests van `POST /lab/tilt`, `event: tilt` en de verschuiving op `/lab` |
+| `server/test/lab-pong.test.js` | tests van Pong: kamers, stream, input, verlopen, QR, spelkern, beide scripts tegen een nep-DOM |
 
 Gebruikt alleen Node 22 zelf, geen extra dependencies, en raakt de marathon-API (8788) niet.
 
@@ -124,8 +184,8 @@ Gebruikt alleen Node 22 zelf, geen extra dependencies, en raakt de marathon-API 
    curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8789/lab          # 200
    curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8789/mcp/x # 404
    ```
-4. Caddy: neem de blokken `@lab` (met `/lab/tilt`), `@labEvents` (met `flush_interval -1`, anders buffert Caddy de stream) en `handle /mcp*` uit `server/deploy/Caddyfile.example` over (vóór de catch-all, zonder `forward_auth`, met `log_skip`; Caddy ≥ 2.8, anders `skip_log`) en `sudo systemctl reload caddy`.
-5. Cloudflare: `/lab`, `/lab/beweeg`, `/lab/events`, `/lab/text`, `/lab/tilt` en `/mcp/*` mogen niet achter Access zitten en Claude moet `/mcp/*` kunnen bereiken (geen bot-challenge op dat pad).
+4. Caddy: neem de blokken `@lab` (met `/lab/tilt`), `@labEvents` (met `flush_interval -1`, anders buffert Caddy de stream), `@pong`, `@pongEvents` (ook met `flush_interval -1`) en `handle /mcp*` uit `server/deploy/Caddyfile.example` over (vóór de catch-all, zonder `forward_auth`, met `log_skip`; Caddy ≥ 2.8, anders `skip_log`) en `sudo systemctl reload caddy`.
+5. Cloudflare: `/lab`, `/lab/beweeg`, `/lab/events`, `/lab/text`, `/lab/tilt`, `/lab/pong*` en `/mcp/*` mogen niet achter Access zitten en Claude moet `/mcp/*` kunnen bereiken (geen bot-challenge op dat pad).
 6. `deploy.sh`: na `npm ci --omit=dev` ook `sudo systemctl restart lab-mcp`, met de sudo-regel `carl ALL=(root) NOPASSWD: /usr/bin/systemctl restart lab-mcp`.
 
 ## Lokaal
