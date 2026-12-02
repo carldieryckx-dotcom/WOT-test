@@ -29,10 +29,10 @@ async function startLab(opts = {}) {
     await fs.rm(dir, { recursive: true, force: true });
   };
   /** GET /pong and return the room id from the page. */
-  const newRoom = async () => {
-    const res = await fetch(`${base}/pong`);
+  const newRoom = async (players = 1) => {
+    const res = await fetch(`${base}/pong?spelers=${players}`);
     assert.equal(res.status, 200);
-    return /<body data-room="([^"]+)">/.exec(await res.text())[1];
+    return /<body data-room="([^"]+)" data-players="[12]">/.exec(await res.text())[1];
   };
   return { base, logs, stop, handler, newRoom };
 }
@@ -72,11 +72,11 @@ const PAGE_CHECKS = (res) => {
   assert.equal(res.headers.get('access-control-allow-origin'), null);
 };
 
-test('GET /pong: new room per GET, headers, CSP nonce, inline SVG QR to the controller, URL as text', async () => {
+test('GET /pong?spelers=1: new room per GET, headers, CSP nonce, inline SVG QR to the controller, URL as text', async () => {
   const lab = await startLab();
   try {
     const rooms = new Set();
-    for (const p of ['/pong', '/pong/', '/pong?x=1']) {
+    for (const p of ['/pong?spelers=1', '/pong/?spelers=1', '/pong?x=1&spelers=1']) {
       const res = await fetch(lab.base + p);
       assert.equal(res.status, 200, p);
       PAGE_CHECKS(res);
@@ -88,21 +88,22 @@ test('GET /pong: new room per GET, headers, CSP nonce, inline SVG QR to the cont
       assert.equal((html.match(/<script/g) || []).length, 1);
       assert.ok(html.includes(`<script nonce="${nonce}">`));
       assert.match(html, /<meta name="robots" content="noindex,nofollow">/);
-      const room = /<body data-room="([^"]+)">/.exec(html)[1];
+      const room = /<body data-room="([^"]+)" data-players="1">/.exec(html)[1];
       assert.ok(isRoomId(room), room);
       rooms.add(room);
       const ctrl = `https://carldrx.io/pong/ctrl?room=${room}`;
       // QR: inline SVG whose encoded value is the controller URL, and the URL as plain text next to it
-      assert.match(html, /<aside id="q"><svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 \d+ \d+"[^>]*role="img"/);
+      assert.match(html, /<aside class="q at-right" id="q-left"><svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 \d+ \d+"[^>]*role="img"/);
       assert.ok(html.includes(`data-qr="${ctrl}"`));
-      assert.ok(html.includes(`<p id="u">${ctrl}</p>`));
+      assert.ok(html.includes(`<p class="u">${ctrl}</p>`));
+      assert.equal((html.match(/<aside/g) || []).length, 1); // one QR
       assert.ok(html.includes(qrSvg(ctrl, { label: 'QR-code naar de controller' })));
       // no external requests: no img/src/link, and the only URLs are the controller and the SVG namespace
       assert.doesNotMatch(html, /<img|src=|<link|@import|url\(|data:image|innerHTML/);
       const urls = html.match(/https?:\/\/[^\s"'<)]+/g);
       assert.deepEqual([...new Set(urls)].sort(), [ctrl, 'http://www.w3.org/2000/svg'].sort());
       assert.ok(html.includes("new EventSource('/pong/events?room='+encodeURIComponent(room))"));
-      assert.ok(html.includes(`<p id="w">${PONG_WAIT_TEXT}</p>`)); // waiting line next to the QR
+      assert.ok(html.includes(`<p class="w" id="w-left">${PONG_WAIT_TEXT}</p>`)); // waiting line next to the QR
       assert.equal(PONG_WAIT_TEXT, 'Scan de QR en druk op Start op je iPhone.');
       assert.doesNotMatch(html, /\/lab\/events|\/lab\/tilt/);
     }
@@ -118,16 +119,18 @@ test('GET /pong: new room per GET, headers, CSP nonce, inline SVG QR to the cont
 test('/pong: HEAD makes no room, other methods 405, near-miss paths 404; LAB_PUBLIC_ORIGIN is used', async () => {
   const lab = await startLab({ publicOrigin: 'http://192.168.1.20:8789' });
   try {
-    const head = await fetch(lab.base + '/pong', { method: 'HEAD' });
-    assert.equal(head.status, 200);
-    PAGE_CHECKS(head);
+    for (const p of ['/pong', '/pong?spelers=1', '/pong?spelers=2']) {
+      const head = await fetch(lab.base + p, { method: 'HEAD' });
+      assert.equal(head.status, 200);
+      PAGE_CHECKS(head);
+    }
     assert.equal(lab.handler.pongRooms.size, 0);
     const post = await fetch(lab.base + '/pong', { method: 'POST' });
     assert.equal(post.status, 405);
     assert.equal(post.headers.get('allow'), 'GET, HEAD');
     for (const p of ['/pong/x', '/pongg', '/pong/events/', '/pong/input/x', '/lab/pong', '/lab/pong/ctrl', '/lab/pong/input', '/lab/pong/events']) assert.equal((await fetch(lab.base + p)).status, 404, p);
-    const html = await (await fetch(lab.base + '/pong')).text();
-    assert.match(html, /<p id="u">http:\/\/192\.168\.1\.20:8789\/pong\/ctrl\?room=[A-Za-z0-9_-]{16}<\/p>/);
+    const html = await (await fetch(lab.base + '/pong?spelers=1')).text();
+    assert.match(html, /<p class="u">http:\/\/192\.168\.1\.20:8789\/pong\/ctrl\?room=[A-Za-z0-9_-]{16}<\/p>/);
   } finally {
     await lab.stop();
   }
@@ -160,8 +163,8 @@ test('room flow: input reaches the room stream as event: tilt, not /lab/events a
     assert.equal(res.headers.get('cache-control'), 'no-store');
     assert.equal(res.headers.get('access-control-allow-origin'), null);
     await s.until(() => s.data('tilt').length === 1, 'tilt');
-    assert.deepEqual(s.data('tilt'), [{ beta: -12.3 }]);
-    assert.match(s.raw, /\nevent: tilt\ndata: \{"beta":-12\.3\}\n\n/);
+    assert.deepEqual(s.data('tilt'), [{ side: 'left', beta: -12.3 }]);
+    assert.match(s.raw, /\nevent: tilt\ndata: \{"side":"left","beta":-12\.3\}\n\n/);
 
     // a marker on /lab/tilt proves the /lab stream is live and saw nothing from Pong before it
     await fetch(`${lab.base}/lab/tilt`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"gamma":7}' });
@@ -228,7 +231,7 @@ test('POST /pong/input: 400 / 404 / 405 / 413 / 415 and no event', async () => {
   }
 });
 
-test('POST /pong/input: rate limit per IP (40/s), other IPs unaffected', async () => {
+test('POST /pong/input: rate limit per IP (PONG_RATE_LIMIT/s), other IPs unaffected', async () => {
   const lab = await startLab();
   try {
     const room = await lab.newRoom();
@@ -323,7 +326,7 @@ test('room cap: the oldest room without a stream is evicted; all rooms live -> c
     assert.equal((await fetch(`${lab.base}/pong/ctrl?room=${r1}`)).status, 404);
     assert.equal((await fetch(`${lab.base}/pong/ctrl?room=${r2}`)).status, 200);
     const s3 = await openStream(`${lab.base}/pong/events?room=${r3}`);
-    const full = await fetch(`${lab.base}/pong`);
+    const full = await fetch(`${lab.base}/pong?spelers=2`);
     assert.equal(full.status, 503);
     PAGE_CHECKS(full);
     const html = await full.text();
@@ -347,7 +350,8 @@ test('GET /pong/ctrl: valid room -> controller with CSP nonce; unknown room -> c
       const nonce = /script-src 'nonce-([A-Za-z0-9+/=]+)'/.exec(res.headers.get('content-security-policy'))[1];
       const html = await res.text();
       assert.ok(html.includes(`<script nonce="${nonce}">`));
-      assert.ok(html.includes(`<body data-room="${room}">`));
+      assert.ok(html.includes(`<body data-room="${room}" data-side="left">`));
+      assert.ok(!html.includes('id="who"')); // 1 player: no side label
       assert.match(html, /<button id="start" type="button" hidden>Start<\/button>/);
       for (const s of ['requestPermission', 'deviceorientation', 'e.beta', '0.8*filtered+0.2*raw', 'requestAnimationFrame',
         "fetch('/pong/input',{method:'POST'", "'Content-Type':'application/json'", 'prefers-reduced-motion: reduce', '.textContent=']) {
@@ -454,13 +458,16 @@ test('POST /pong/input start:true -> event: start in that room only; bad combina
     assert.equal(res.status, 204);
     assert.equal(res.headers.get('cache-control'), 'no-store');
     await s.until(() => s.blocks('start').length === 1, 'start');
-    assert.match(s.raw, /\nevent: start\ndata: \{\}\n\n/);
+    assert.match(s.raw, /\nevent: start\ndata: \{"side":"left"\}\n\n/);
     assert.equal(s.data('tilt').length, 0);
     for (const body of [{ room, start: false }, { room, start: 'yes' }, { room, start: 1 }, { room, start: true, beta: 1 },
-      { room, beta: 1, start: false }, { start: true }, { room: 'short', start: true }]) {
+      { room, beta: 1, start: false }, { start: true }, { room: 'short', start: true }, { room, side: 'middle', start: true },
+      { room, side: 1, beta: 1 }, { room, join: true, start: true }, { room, join: 1 }, { room }]) {
       assert.equal((await input(lab.base, body)).status, 400, JSON.stringify(body));
     }
     assert.equal((await input(lab.base, { room: 'AAAAAAAAAAAAAAAA', start: true })).status, 404);
+    assert.equal((await input(lab.base, { room, side: 'right', start: true })).status, 404); // 1-player room has no right side
+    assert.equal((await input(lab.base, { room, side: 'right', beta: 2 })).status, 404);
     assert.equal((await input(lab.base, { room, start: true }, { type: 'text/plain' })).status, 415);
     await new Promise((r) => setTimeout(r, 50));
     assert.equal(s.blocks('start').length, 1);
@@ -654,9 +661,10 @@ test('game: a huge dt (hidden tab) is capped, the paddle does not teleport; null
 
 // ---- controller script against a fake DOM ----
 
-function runCtrl({ reduced = false, permission = 'granted', noSensor = false } = {}) {
+function runCtrl({ reduced = false, permission = 'granted', noSensor = false, side } = {}) {
   const room = 'AbCdEfGh_-012345';
-  const html = renderPongCtrlPage({ room, nonce: 'bm9uY2U=' });
+  const html = renderPongCtrlPage({ room, side, label: !!side, nonce: 'bm9uY2U=' });
+  const pageSide = /data-side="([^"]+)"/.exec(html)[1];
   const src = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)[1];
   const clicks = [];
   const bodyClicks = [];
@@ -675,7 +683,9 @@ function runCtrl({ reduced = false, permission = 'granted', noSensor = false } =
         requestPermission: () => { permissionCalls.push(1); return Promise.resolve(permission); },
       });
   let clockMs = 0;
+  const intervals = [];
   const window = {
+    setInterval: (fn, ms) => intervals.push({ fn, ms }),
     DeviceOrientationEvent,
     matchMedia: (q) => ({ matches: reduced && /prefers-reduced-motion: reduce/.test(q) }),
     addEventListener: (type, fn) => { winListeners[type] = fn; },
@@ -683,7 +693,7 @@ function runCtrl({ reduced = false, permission = 'granted', noSensor = false } =
     performance: { now: () => clockMs },
   };
   const document = {
-    body: { getAttribute: (k) => (k === 'data-room' ? room : null), addEventListener: (type, fn) => type === 'click' && bodyClicks.push(fn) },
+    body: { getAttribute: (k) => (k === 'data-room' ? room : k === 'data-side' ? pageSide : null), addEventListener: (type, fn) => type === 'click' && bodyClicks.push(fn) },
     getElementById: (id) => ({ start: b, lvl, dot, m })[id] || null,
   };
   const posts = [];
@@ -699,8 +709,9 @@ function runCtrl({ reduced = false, permission = 'granted', noSensor = false } =
     window, document, fakeFetch, (fn) => frames.push(fn), performance,
   );
   const flush = () => new Promise((r) => setImmediate(r));
+  const initial = posts.splice(0); // the join POSTed on load
   return {
-    room, b, lvl, dot, dotClasses, posts, permissionCalls, msg: () => msg,
+    room, html, initial, intervals, side: pageSide, b, lvl, dot, dotClasses, posts, permissionCalls, msg: () => msg,
     setStatus: (s) => { status = s; },
     setHang: (h) => { hang = h; },
     tap: async () => { for (const fn of clicks) fn(); await flush(); },
@@ -723,14 +734,15 @@ test('controller: Start -> permission -> start POST first; beta relative to Star
   await p.tap();
   assert.equal(p.permissionCalls.length, 1);
   assert.equal(p.lvl.hidden, false);
-  assert.deepEqual(p.posts[0].body, { room: p.room, start: true });
+  assert.deepEqual(p.initial.map((x) => x.body), [{ room: p.room, join: true, side: 'left' }]); // connected, before Start
+  assert.deepEqual(p.posts[0].body, { room: p.room, start: true, side: 'left' });
   assert.equal(p.posts[0].url, '/pong/input');
   assert.equal(p.posts[0].opts.headers['Content-Type'], 'application/json');
   assert.equal(p.posts[0].opts.credentials, 'omit');
   p.tilt(50); // how the phone is held at Start = neutral
   await p.run(5);
   assert.ok(tilts(p).length >= 1);
-  assert.deepEqual(tilts(p)[0].body, { room: p.room, beta: 0 });
+  assert.deepEqual(tilts(p)[0].body, { room: p.room, beta: 0, side: 'left' });
   p.posts.length = 0;
   for (let i = 0; i < 60; i++) { p.tilt(50 - i * 0.5); await p.run(1); } // 1 s tilting forward
   assert.ok(tilts(p).length >= 28 && tilts(p).length <= 31, `sent ${tilts(p).length}`);
@@ -823,7 +835,8 @@ test('controller: refused, no sensor or reduced motion -> no POST, one short lin
     await p.tap();
     assert.equal(p.hasSensorListener(), false);
     assert.equal(p.pendingFrames(), 0);
-    assert.equal(p.posts.length, 0);
+    assert.equal(p.posts.length, 0); // only the join on load, nothing after
+    assert.equal(p.initial.length, 1);
     assert.equal(p.msg(), 'Kantelen staat uit.');
   }
   const r = runCtrl({ reduced: true });
@@ -831,14 +844,42 @@ test('controller: refused, no sensor or reduced motion -> no POST, one short lin
   await r.tap();
   assert.equal(r.permissionCalls.length, 0);
   assert.equal(r.posts.length, 0);
+  assert.equal(r.initial.length, 0);
   assert.equal(r.msg(), 'Kantelen staat uit.');
+});
+
+test('controller: join on load and every second until it plays; every POST carries its side (2 players: right)', async () => {
+  const p = runCtrl({ side: 'right' });
+  assert.match(p.html, /<body data-room="AbCdEfGh_-012345" data-side="right">/);
+  assert.match(p.html, /<p id="who">Rechts<\/p>/);
+  assert.deepEqual(p.initial.map((x) => x.body), [{ room: p.room, join: true, side: 'right' }]);
+  assert.equal(p.intervals.length, 1);
+  assert.equal(p.intervals[0].ms, 1000);
+  p.intervals[0].fn();
+  await p.run(1);
+  assert.deepEqual(p.posts.map((x) => x.body), [{ room: p.room, join: true, side: 'right' }]);
+  p.posts.length = 0;
+  await p.tap();
+  p.tilt(10);
+  await p.run(10);
+  p.intervals[0].fn(); // playing: no join, the tilt is the keepalive
+  await p.run(1);
+  assert.equal(p.posts.filter((x) => x.body.join).length, 0);
+  assert.ok(starts(p).length === 1 && tilts(p).length >= 3);
+  assert.ok(p.posts.every((x) => x.body.side === 'right'));
+  // default: left, no side label
+  const l = runCtrl();
+  assert.equal(l.side, 'left');
+  assert.ok(!l.html.includes('id="who"'));
 });
 
 // ---- laptop script against a fake DOM ----
 
-function runField({ reduced = false } = {}) {
+function runField({ reduced = false, players = 1 } = {}) {
   const room = 'AbCdEfGh_-012345';
-  const html = renderPongPage({ room, ctrlUrl: `https://carldrx.io/pong/ctrl?room=${room}`, qr: '<svg></svg>', nonce: 'bm9uY2U=' });
+  const sides = players === 2 ? ['left', 'right'] : ['left'];
+  const qrs = sides.map((side) => ({ side, url: `https://carldrx.io/pong/ctrl?room=${room}&side=${side}`, svg: '<svg></svg>' }));
+  const html = renderPongPage({ room, players, qrs, nonce: 'bm9uY2U=' });
   const src = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)[1];
   let rects = [];
   const ctx = { setTransform() {}, fillRect: (x, y, w, h) => rects.push({ x, y, w, h }), set fillStyle(_) {} };
@@ -847,9 +888,12 @@ function runField({ reduced = false } = {}) {
   const sp = text('0');
   const sc = text('0');
   const n = text('');
-  const w = { hidden: false };
+  const w = Object.assign(text(''), { hidden: false });
+  const wr = Object.assign(text(''), { hidden: false });
   const qClasses = new Set();
   const q = { classList: { add: (k) => qClasses.add(k), remove: (k) => qClasses.delete(k) } };
+  const qrClasses = new Set();
+  const qr = { classList: { add: (k) => qrClasses.add(k), remove: (k) => qrClasses.delete(k) } };
   const frames = [];
   const sources = [];
   function EventSource(url) { this.url = url; this.readyState = 0; this.listeners = {}; sources.push(this); }
@@ -865,8 +909,8 @@ function runField({ reduced = false } = {}) {
     performance: { now: () => clockMs },
   };
   const document = {
-    body: { getAttribute: (k) => (k === 'data-room' ? room : null) },
-    getElementById: (id) => ({ f: cv, sp, sc, q, w, n })[id] || null,
+    body: { getAttribute: (k) => (k === 'data-room' ? room : k === 'data-players' ? String(players) : null) },
+    getElementById: (id) => ({ f: cv, sp, sc, n, 'q-left': q, 'w-left': w, ...(players === 2 ? { 'q-right': qr, 'w-right': wr } : {}) })[id] || null,
   };
   new Function('window', 'document', 'EventSource', 'performance', src)(window, document, EventSource, { now: () => clockMs });
   const last = () => { const i = rects.map((r) => r.w === 800 && r.h === 500).lastIndexOf(true); return rects.slice(i); };
@@ -875,10 +919,11 @@ function runField({ reduced = false } = {}) {
   const cpu = () => last().filter((r) => r.x === 766 && r.w === 10).at(-1);
   const ball = () => last().find((r) => r.w === 12 && r.h === 12) || null;
   return {
-    sources, n, q, w, qClasses, sp, sc, paddle, cpu, ball, pendingFrames: () => frames.length,
+    html, sources, n, q, w, qClasses, qr, wr, qrClasses, sp, sc, paddle, cpu, right: cpu, ball, pendingFrames: () => frames.length,
     frame: (k = 1) => { for (let i = 0; i < k; i++) { const f = frames.shift(); clockMs += 1000 / 60; if (f) f(clockMs); rects = rects.slice(-40); } },
-    start: () => sources[0].listeners.start({ data: '{}' }),
-    tilt: (beta) => sources[0].listeners.tilt({ data: JSON.stringify({ beta }) }),
+    start: (side = 'left') => sources[0].listeners.start({ data: JSON.stringify({ side }) }),
+    join: (side = 'left') => sources[0].listeners.join({ data: JSON.stringify({ side }) }),
+    tilt: (beta, side = 'left') => sources[0].listeners.tilt({ data: JSON.stringify({ side, beta }) }),
   };
 }
 
@@ -968,4 +1013,247 @@ test('laptop script: prefers-reduced-motion -> field drawn once, no animation lo
   p.start();
   assert.equal(p.pendingFrames(), 0);
   assert.equal(p.w.hidden, false);
+});
+
+// ---- 1 or 2 players ----
+
+test('GET /pong: calm choice (1 speler / 2 spelers), no script, no room; HEAD and unknown values too', async () => {
+  const lab = await startLab();
+  try {
+    for (const p of ['/pong', '/pong/', '/pong?spelers=3', '/pong?spelers=', '/pong?x=1']) {
+      const res = await fetch(lab.base + p);
+      assert.equal(res.status, 200, p);
+      PAGE_CHECKS(res);
+      const html = await res.text();
+      assert.ok(html.includes('<a href="/pong?spelers=1">1 speler</a><a href="/pong?spelers=2">2 spelers</a>'), p);
+      assert.match(html, /<meta name="robots" content="noindex,nofollow">/);
+      assert.doesNotMatch(html, /<script|<svg|data-room|https?:\/\//);
+    }
+    assert.equal(lab.handler.pongRooms.size, 0);
+    assert.equal((await fetch(lab.base + '/pong?spelers=2', { method: 'HEAD' })).status, 200);
+    assert.equal(lab.handler.pongRooms.size, 0);
+  } finally {
+    await lab.stop();
+  }
+});
+
+test('GET /pong?spelers=2: one room, two QR codes (left and right) with their own controller URL, status per player', async () => {
+  const lab = await startLab();
+  try {
+    const res = await fetch(`${lab.base}/pong?spelers=2`);
+    assert.equal(res.status, 200);
+    PAGE_CHECKS(res);
+    const html = await res.text();
+    const room = /<body data-room="([^"]+)" data-players="2">/.exec(html)[1];
+    assert.ok(isRoomId(room));
+    assert.equal(lab.handler.pongRooms.size, 1);
+    assert.equal((html.match(/<aside/g) || []).length, 2);
+    assert.equal((html.match(/<script/g) || []).length, 1);
+    for (const [side, name] of [['left', 'Links'], ['right', 'Rechts']]) {
+      const url = `https://carldrx.io/pong/ctrl?room=${room}&side=${side}`;
+      const esc = url.replace('&', '&amp;');
+      assert.ok(html.includes(`<aside class="q at-${side}" id="q-${side}">`), side);
+      assert.ok(html.includes(qrSvg(url, { label: `QR-code naar de controller ${name.toLowerCase()}` })), side);
+      assert.ok(html.includes(`<p class="w" id="w-${side}">${name} · niet verbonden</p>`), side);
+      assert.ok(html.includes(`<p class="u">${esc}</p>`), side);
+    }
+    assert.ok(!html.includes(PONG_WAIT_TEXT));
+    // controller pages: both sides exist; a 2-player room needs the side, a 1-player room has no right
+    for (const side of ['left', 'right']) {
+      const c = await fetch(`${lab.base}/pong/ctrl?room=${room}&side=${side}`);
+      assert.equal(c.status, 200, side);
+      const ch = await c.text();
+      assert.ok(ch.includes(`<body data-room="${room}" data-side="${side}">`));
+      assert.ok(ch.includes(`<p id="who">${side === 'left' ? 'Links' : 'Rechts'}</p>`));
+    }
+    const solo = await lab.newRoom(1);
+    for (const q of [`room=${room}`, `room=${room}&side=middle`, `room=${solo}&side=right`]) {
+      const c = await fetch(`${lab.base}/pong/ctrl?${q}`);
+      assert.equal(c.status, 404, q);
+      assert.doesNotMatch(await c.text(), /<script/);
+    }
+    assert.equal((await fetch(`${lab.base}/pong/ctrl?room=${solo}&side=left`)).status, 200);
+  } finally {
+    await lab.stop();
+  }
+});
+
+test('2 players: join/start/tilt reach the stream tagged with their side; reconnect resends start for every live side', async () => {
+  let t = 1_000_000;
+  const lab = await startLab({ now: () => t });
+  try {
+    const room = await lab.newRoom(2);
+    const s = await openStream(`${lab.base}/pong/events?room=${room}`);
+    await s.until((b) => b.startsWith('retry'), 'retry');
+    assert.equal((await input(lab.base, { room, side: 'left', join: true })).status, 204);
+    assert.equal((await input(lab.base, { room, side: 'right', join: true })).status, 204);
+    assert.equal((await input(lab.base, { room, side: 'left', start: true })).status, 204);
+    assert.equal((await input(lab.base, { room, side: 'left', beta: 5 })).status, 204);
+    assert.equal((await input(lab.base, { room, side: 'right', beta: 5 })).status, 204); // same value, other side: not skipped
+    assert.equal((await input(lab.base, { room, side: 'right', start: true })).status, 204);
+    await s.until(() => s.blocks('start').length === 2 && s.data('tilt').length === 2, 'events');
+    assert.deepEqual(s.data('join'), [{ side: 'left' }, { side: 'right' }]);
+    assert.deepEqual(s.data('start'), [{ side: 'left' }, { side: 'right' }]);
+    assert.deepEqual(s.data('tilt'), [{ side: 'left', beta: 5 }, { side: 'right', beta: 5 }]);
+    s.close();
+    t += 10;
+    const b1 = await openStream(`${lab.base}/pong/events?room=${room}`);
+    await b1.until(() => b1.blocks('start').length === 2, 'both starts on reconnect');
+    assert.deepEqual(b1.data('start'), [{ side: 'left' }, { side: 'right' }]);
+    b1.close();
+    // only the right one keeps sending: on reconnect only right is live
+    t += LIVE_MS - 100;
+    assert.equal((await input(lab.base, { room, side: 'right', beta: 6 })).status, 204);
+    t += 200;
+    const b2 = await openStream(`${lab.base}/pong/events?room=${room}`);
+    await b2.until(() => b2.blocks('start').length === 1, 'one start');
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(b2.data('start'), [{ side: 'right' }]);
+    b2.close();
+    // a join alone does not make a side live
+    const r2 = await lab.newRoom(2);
+    assert.equal((await input(lab.base, { room: r2, side: 'left', join: true })).status, 204);
+    const b3 = await openStream(`${lab.base}/pong/events?room=${r2}`);
+    await b3.until((b) => b.startsWith('retry'), 'retry');
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(b3.blocks('start').length, 0);
+    b3.close();
+  } finally {
+    await lab.stop();
+  }
+});
+
+test('POST /pong/input: two phones behind one IP (same wifi) fit in the rate limit', async () => {
+  const lab = await startLab();
+  try {
+    assert.ok(PONG_RATE_LIMIT >= 2 * 35, `${PONG_RATE_LIMIT}`); // 2 controllers x ~30/s plus joins
+    const room = await lab.newRoom(2);
+    const ip = '203.0.113.77';
+    const codes = await Promise.all(Array.from({ length: 60 }, (_, i) => input(lab.base, { room, side: i % 2 ? 'right' : 'left', beta: i }, { ip }).then((r) => r.status)));
+    assert.ok(codes.every((c) => c === 204), codes.join(','));
+  } finally {
+    await lab.stop();
+  }
+});
+
+test('game (2 players): no CPU; the right paddle eases with the same smoothing as the left, frame-rate independent', () => {
+  const TAU = 75;
+  const g = createPong({ random: seeded(3), players: 2 });
+  assert.equal(g.state().players, 2);
+  g.setTarget(0, 'right'); // ignored while waiting
+  g.step(100);
+  assert.equal(g.state().cy, 250);
+  g.start();
+  g.setTarget(100, 'left');
+  g.setTarget(400, 'right');
+  for (let i = 1; i <= 30; i++) {
+    g.step(1000 / 60);
+    const st = g.state();
+    const k = Math.exp(-(i * 1000 / 60) / TAU);
+    assert.ok(Math.abs(st.py - (100 + 150 * k)) < 1e-6, `left frame ${i}`);
+    assert.ok(Math.abs(st.cy - (400 - 150 * k)) < 1e-6, `right frame ${i}`);
+  }
+  const at = (hz, ms) => { const h = createPong({ random: seeded(3), players: 2 }); h.start(); h.setTarget(120, 'right'); for (let i = 0; i < ms * hz / 1000; i++) h.step(1000 / hz); return h.state().cy; };
+  assert.ok(Math.abs(at(144, 500) - at(30, 500)) < 0.01);
+  // without a target the right paddle stays put, even when the ball comes its way (no CPU)
+  const h = createPong({ random: seeded(4), players: 2 });
+  h.start();
+  for (let i = 0; i < 300; i++) h.step(16);
+  assert.equal(h.state().cy, 250);
+  // 1 player: setTarget(.., 'right') does nothing, the CPU still plays
+  const one = createPong({ random: seeded(4) });
+  assert.equal(one.state().players, 1);
+  one.start();
+  one.setTarget(0, 'right');
+  for (let i = 0; i < 300; i++) one.step(16);
+  assert.notEqual(one.state().cy, 0);
+  assert.equal(one.state().py, 250); // the left target was never set
+  // pause clears both targets
+  g.setTarget(0, 'right');
+  g.pause();
+  g.start();
+  const cy = g.state().cy;
+  for (let i = 0; i < 30; i++) g.step(16);
+  assert.equal(g.state().cy, cy);
+});
+
+test('laptop script (2 players): status per player; play only after both Starts; both paddles glide; one gone -> wait for that player', () => {
+  const p = runField({ players: 2 });
+  assert.ok(p.html.includes('data-players="2"'));
+  p.frame(1);
+  assert.equal(p.w.textContent, 'Links · niet verbonden');
+  assert.equal(p.wr.textContent, 'Rechts · niet verbonden');
+  p.join('left');
+  p.join('right');
+  p.frame(1);
+  assert.equal(p.w.textContent, 'Links · verbonden');
+  assert.equal(p.wr.textContent, 'Rechts · verbonden');
+  // only left pressed Start: still waiting, no ball, nothing moves
+  p.start('left');
+  const r0 = p.right().y;
+  for (let i = 0; i < 60; i++) { p.tilt(-25, 'left'); p.join('right'); p.frame(1); }
+  assert.equal(p.w.textContent, 'Links · klaar');
+  assert.equal(p.wr.textContent, 'Rechts · verbonden');
+  assert.equal(p.ball(), null);
+  assert.equal(p.paddle().y, 210);
+  assert.equal(p.right().y, r0);
+  assert.ok(!p.qClasses.has('live') && !p.qrClasses.has('live'));
+  // second Start: play, both paddles glide towards their own target (no jump)
+  p.start('right');
+  p.tilt(-25, 'left');
+  p.tilt(25, 'right');
+  p.frame(1);
+  assert.equal(p.wr.textContent, 'Rechts · klaar');
+  assert.ok(p.qClasses.has('live') && p.qrClasses.has('live'));
+  const dl = 210 - p.paddle().y, dr = p.right().y - r0;
+  assert.ok(dl > 0 && dl < 0.25 * 210, `left ${dl}`);
+  assert.ok(dr > 0 && dr < 0.25 * 210, `right ${dr}`);
+  let served = false;
+  for (let i = 0; i < 60; i++) { p.tilt(-25, 'left'); p.tilt(25, 'right'); p.frame(1); served = served || p.ball() !== null; }
+  assert.ok(served);
+  assert.equal(p.paddle().y, 0);
+  assert.equal(p.right().y, 420); // bottom edge 500 - 80
+  // right controller gone (> 1.5 s without tilt): pause; left stays ready, right must press Start again
+  for (let i = 0; i < 100; i++) { p.tilt(-25, 'left'); p.frame(1); }
+  assert.equal(p.ball(), null);
+  assert.equal(p.w.textContent, 'Links · klaar');
+  assert.equal(p.wr.textContent, 'Rechts · verbonden'); // not ready; still counted as connected for 3 s
+  assert.ok(!p.qrClasses.has('live'));
+  for (let i = 0; i < 90; i++) { p.tilt(-25, 'left'); p.frame(1); }
+  assert.equal(p.wr.textContent, 'Rechts · niet verbonden');
+  p.tilt(0, 'right'); // tilt without a new Start: connected, but not ready and the paddle stays
+  p.frame(1);
+  assert.equal(p.wr.textContent, 'Rechts · verbonden');
+  assert.equal(p.right().y, 420);
+  p.start('right');
+  p.frame(1);
+  assert.equal(p.wr.textContent, 'Rechts · klaar');
+  assert.ok(p.qrClasses.has('live'));
+  // an unknown side is ignored
+  p.sources[0].listeners.start({ data: '{"side":"middle"}' });
+  p.sources[0].listeners.tilt({ data: 'null' });
+  // stream error: both not ready until the server resends their start
+  p.sources[0].onerror();
+  p.frame(1);
+  assert.equal(p.w.textContent, 'Links · verbonden');
+  assert.equal(p.wr.textContent, 'Rechts · verbonden');
+  p.start('left');
+  p.frame(1);
+  assert.ok(!p.qClasses.has('live'));
+  p.start('right');
+  p.frame(1);
+  assert.ok(p.qClasses.has('live'));
+});
+
+test('laptop script (1 player): one Start is enough; a right-side event does nothing', () => {
+  const p = runField();
+  assert.ok(p.html.includes('data-players="1"'));
+  p.frame(1);
+  p.start('right'); // not a side of this room
+  p.frame(1);
+  assert.equal(p.w.hidden, false);
+  p.start('left');
+  p.frame(1);
+  assert.equal(p.w.hidden, true);
+  assert.equal(p.w.textContent, ''); // 1 player: no status line, the static waiting text stays in the HTML
 });

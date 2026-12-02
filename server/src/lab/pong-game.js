@@ -2,27 +2,32 @@
 // can be unit-tested in Node and inlined into the laptop page via Function.prototype.toString (the
 // page has no external scripts). Keep it plain ES2015, with no references outside the function body.
 //
-// Logical field: W x H units (the page scales it to the canvas). Player paddle on the left, CPU right.
+// Logical field: W x H units (the page scales it to the canvas). Left paddle = player, right = CPU
+// (1 player) or the second player (2 players). Field names: py/cy = left/right paddle centre,
+// player/cpu = left/right score (in a 2-player game "cpu" is simply the right player).
 // opts.random()  0..1 (Math.random in the browser), only for the serve angle
+// opts.players   1 (default: right paddle is the CPU) or 2 (right paddle follows setTarget(y, 'right'))
 //
 // The game starts paused (waiting): no serve, ball and CPU still, player input ignored. start() begins
 // play (first serve after SERVE_MS); pause() goes back to waiting: ball back to the centre and stopped,
 // paddles stay where they are, the score is kept. The next start() replays that point (same serve side).
 //
-// The player paddle eases towards its target with frame-rate-independent exponential smoothing:
-//   py += (target - py) * (1 - exp(-dt / PLAYER_TAU))       PLAYER_TAU = 75 ms
+// Every player paddle (left; right too with 2 players) eases towards its own target with
+// frame-rate-independent exponential smoothing:
+//   y += (target - y) * (1 - exp(-dt / PLAYER_TAU))         PLAYER_TAU = 75 ms
 // plus a speed limit (PLAYER_MAX_SPEED) as a safety net only. A new target never makes it jump.
 //
 // step(ms)          advance the game; long frames (tab in background) are capped at 100 ms and cut into
 //                   sub-steps of at most 8 ms (the smoothing composes exactly over sub-steps)
-// setTarget(y)      where the player paddle should go (paddle centre, field units); null = stay put.
-//                   Ignored while waiting.
+// setTarget(y, side) where that player's paddle should go (paddle centre, field units); side 'left'
+//                   (default) or 'right' (2 players only); null = stay put. Ignored while waiting.
 // start() / pause() see above
 // state()           snapshot for drawing and tests (playing = false while waiting)
 
 export function createPong(opts) {
   var o = opts || {};
   var random = o.random || Math.random;
+  var TWO = o.players === 2;
   var W = 800, H = 500;
   var PW = 10, PH = 80, R = 6, INSET = 24;
   var SPEED = 330, SPEED_MAX = 620, SPEEDUP = 1.06;
@@ -37,7 +42,7 @@ export function createPong(opts) {
   var s = {
     w: W, h: H, pw: PW, ph: PH, r: R, lx: LX, rx: RX,
     bx: W / 2, by: H / 2, vx: 0, vy: 0,
-    py: H / 2, cy: H / 2, target: null,
+    py: H / 2, cy: H / 2, target: null, rtarget: null,
     player: 0, cpu: 0, wait: SERVE_MS, playing: false, dir: random() < 0.5 ? -1 : 1,
   };
 
@@ -66,12 +71,12 @@ export function createPong(opts) {
     rest();
   }
 
-  function ease(dt) {
-    if (s.target === null) return;
-    var goal = clampPaddle(s.target), d = goal - s.py;
-    if (Math.abs(d) < 0.01) { s.py = goal; return; }
+  function ease(y, target, dt) { // new paddle centre
+    if (target === null) return y;
+    var goal = clampPaddle(target), d = goal - y;
+    if (Math.abs(d) < 0.01) return goal;
     var m = d * (1 - Math.exp(-dt / PLAYER_TAU)), lim = PLAYER_MAX_SPEED * dt / 1000;
-    s.py += Math.max(-lim, Math.min(lim, m));
+    return y + Math.max(-lim, Math.min(lim, m));
   }
 
   function rest() { // ball back to the centre, stopped, waiting for the next serve
@@ -81,11 +86,13 @@ export function createPong(opts) {
 
   function tick(dt) {
     var sec = dt / 1000;
-    ease(dt);
+    s.py = ease(s.py, s.target, dt);
+    if (TWO) s.cy = ease(s.cy, s.rtarget, dt);
     if (!s.playing) return; // waiting: no serve, ball and CPU still
-    // CPU: follows the ball while it comes its way, otherwise drifts back to the middle.
-    var goal = s.vx > 0 ? s.by : H / 2;
-    if (Math.abs(goal - s.cy) > CPU_DEAD) s.cy = clampPaddle(toward(s.cy, goal, CPU_SPEED * sec));
+    if (!TWO) { // CPU: follows the ball while it comes its way, otherwise drifts back to the middle.
+      var goal = s.vx > 0 ? s.by : H / 2;
+      if (Math.abs(goal - s.cy) > CPU_DEAD) s.cy = clampPaddle(toward(s.cy, goal, CPU_SPEED * sec));
+    }
 
     if (s.wait > 0) {
       s.wait -= dt;
@@ -116,16 +123,20 @@ export function createPong(opts) {
       var left = Math.max(0, Math.min(MAX_FRAME, Number(ms) || 0));
       while (left > 0) { var d = Math.min(8, left); tick(d); left -= d; }
     },
-    setTarget: function (y) { if (s.playing) s.target = (typeof y === 'number' && isFinite(y)) ? y : null; },
+    setTarget: function (y, side) {
+      if (!s.playing) return;
+      var v = (typeof y === 'number' && isFinite(y)) ? y : null;
+      if (side === 'right') { if (TWO) s.rtarget = v; } else s.target = v;
+    },
     start: function () { s.playing = true; },
     pause: function () {
       if (!s.playing) return;
-      s.playing = false; s.target = null;
+      s.playing = false; s.target = null; s.rtarget = null;
       if (s.wait === 0) rest(); // mid-rally: that point is replayed after the next start
     },
     state: function () {
       return { w: W, h: H, pw: PW, ph: PH, r: R, lx: LX, rx: RX, bx: s.bx, by: s.by, vx: s.vx, vy: s.vy,
-        py: s.py, cy: s.cy, player: s.player, cpu: s.cpu, serving: s.wait > 0, playing: s.playing };
+        py: s.py, cy: s.cy, player: s.player, cpu: s.cpu, serving: s.wait > 0, playing: s.playing, players: TWO ? 2 : 1 };
     },
   };
 }
