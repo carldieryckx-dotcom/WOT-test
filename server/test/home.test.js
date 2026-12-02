@@ -44,6 +44,33 @@ test('homepage: static hello world with links, no live features', () => {
   assert.deepEqual([...new Set(urls)], ['https://www.linkedin.com/in/carldieryckx']);
 });
 
+test('homepage: hello world typography matches /lab (small, minimal)', () => {
+  const css = home.match(/<style>([\s\S]*?)<\/style>/)[1];
+  const rule = (sel) => {
+    const m = css.match(new RegExp('(?:^|\\n)\\s*' + sel.replace(/[.#]/g, '\\$&') + '\\s*\\{([^}]*)\\}'));
+    assert.ok(m, `rule ${sel} found`);
+    return m[1].replace(/\s+/g, ' ');
+  };
+  const hello = rule('#hello');
+  assert.match(hello, /font-size: clamp\(1\.25rem, ?1rem \+ 1\.2vw, ?1\.75rem\)/);
+  assert.match(hello, /line-height: 1\.6/);
+  assert.match(hello, /letter-spacing: -0?\.005em/);
+  assert.match(hello, /font-weight: 400/, 'h1 not bold');
+  const body = rule('body');
+  assert.match(body, /font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif/);
+  assert.match(body, /-webkit-font-smoothing: antialiased/);
+  assert.match(body, /text-rendering: optimizeLegibility/);
+  const caret = rule('#hello .caret');
+  assert.match(caret, /width: 0?\.07em/);
+  assert.match(caret, /height: 1\.05em/);
+  assert.match(caret, /margin-left: 0?\.06em/);
+  assert.match(caret, /vertical-align: -0?\.17em/);
+  assert.match(caret, /animation: caret 1\.1s steps\(1\) infinite/);
+  assert.match(css, /@keyframes caret \{ 50% \{ opacity: 0; \} \}/);
+  // Reduced motion: caret hidden, like /lab.
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*#hello \.caret \{ display: none; \}/);
+});
+
 test('marketingland lives in /marketingland/ with relative paths', () => {
   const dir = join(repo, 'marketingland');
   const page = readFileSync(join(dir, 'index.html'), 'utf8');
