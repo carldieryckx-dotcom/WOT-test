@@ -47,16 +47,16 @@ carldrx.io {
 			flush_interval -1
 		}
 	}
-	# Pong (carldrx.io/lab/pong): laptop toont het veld, iPhone bestuurt via QR. Kamers leven in het geheugen van lab-mcp.
-	# /lab/pong(/) en /lab/pong/ctrl(/): gewone HTML; /lab/pong/input: POST van de iPhone (~20/s), publiek zonder Access,
+	# Pong (carldrx.io/pong): laptop toont het veld, iPhone bestuurt via QR. Kamers leven in het geheugen van lab-mcp.
+	# /pong(/) en /pong/ctrl(/): gewone HTML; /pong/input: POST van de iPhone (~20/s), publiek zonder Access,
 	# clamp, rate limit en body-limiet in de service. Het kamer-id staat in de query (?room=), niet in het pad.
-	@pong path /lab/pong /lab/pong/ /lab/pong/ctrl /lab/pong/ctrl/ /lab/pong/input
+	@pong path /pong /pong/ /pong/ctrl /pong/ctrl/ /pong/input
 	handle @pong {
 		log_skip
 		reverse_proxy 127.0.0.1:8789
 	}
 	# Pong-stream per kamer (SSE): apart, net als /lab/events: flush_interval -1 en geen encode (gzip/zstd).
-	@pongEvents path /lab/pong/events
+	@pongEvents path /pong/events
 	handle @pongEvents {
 		log_skip
 		reverse_proxy 127.0.0.1:8789 {

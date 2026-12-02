@@ -1,4 +1,4 @@
-// Pong core for /lab/pong: field, ball, two paddles and the score. DOM-free and self-contained, so it
+// Pong core for /pong: field, ball, two paddles and the score. DOM-free and self-contained, so it
 // can be unit-tested in Node and inlined into the laptop page via Function.prototype.toString (the
 // page has no external scripts). Keep it plain ES2015, with no references outside the function body.
 //

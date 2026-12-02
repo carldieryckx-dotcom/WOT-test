@@ -1,12 +1,12 @@
 // Server-rendered Pong pages. No external requests, no libraries (the QR is inline SVG from ./qr.js).
 //
-// /lab/pong (laptop): black field on a canvas, player paddle left, CPU right, score above, and a small
+// /pong (laptop): black field on a canvas, player paddle left, CPU right, score above, and a small
 // QR code (plus the controller URL as plain text) in the corner. Every GET makes a new room. The game
 // loop runs here in the browser (core in ./pong-game.js, inlined); the only input is `event: tilt` on
-// GET /lab/pong/events?room=<id>. No tilt for 1.5 s: the paddle stays where it is.
+// GET /pong/events?room=<id>. No tilt for 1.5 s: the paddle stays where it is.
 // prefers-reduced-motion: the field and score are drawn once, the ball does not move (game paused).
 //
-// /lab/pong/ctrl?room=<id> (iPhone): black, a Start button (DeviceOrientationEvent.requestPermission
+// /pong/ctrl?room=<id> (iPhone): black, a Start button (DeviceOrientationEvent.requestPermission
 // on iOS), then a small dot on a vertical line that follows the tilt and lights up while it sends.
 // Axis: beta (forward/backward tilt in portrait), relative to how the phone was held at Start
 // (tap the screen to re-centre). Low-pass 0.8/0.2 from requestAnimationFrame, POST at most every 50 ms
@@ -79,7 +79,7 @@ if(typeof v!=='number'||!isFinite(v))return;v=Math.max(-90,Math.min(90,v));
 var h=g.H/2;g.setTarget(h+Math.max(-1,Math.min(1,v/RANGE))*h);
 lastIn=(window.performance&&performance.now)?performance.now():Date.now();if(q)q.classList.add('live');}
 function connect(){if(!window.EventSource||!room)return;
-var es=new EventSource('/lab/pong/events?room='+encodeURIComponent(room));
+var es=new EventSource('/pong/events?room='+encodeURIComponent(room));
 es.addEventListener('tilt',onTilt);
 es.onerror=function(){if(es.readyState===2){es.close();if(n)n.textContent='Kamer verlopen. Herlaad de pagina voor een nieuwe code.';}};}
 draw();run();connect();
@@ -151,7 +151,7 @@ function now(){return (window.performance&&performance.now)?performance.now():Da
 function onTilt(e){var v=e&&e.beta;if(typeof v!=='number'||!isFinite(v))return;if(zero===null)zero=v;
 var d=v-zero;while(d>180)d-=360;while(d<-180)d+=360;raw=Math.max(-90,Math.min(90,d));have=true;}
 function send(v){if(inflight>=2||gone)return false;inflight++;
-try{fetch('/lab/pong/input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({room:room,beta:v}),
+try{fetch('/pong/input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({room:room,beta:v}),
 cache:'no-store',credentials:'omit'}).then(function(r){inflight--;if(r&&r.status===204)okAt=now();
 else if(r&&r.status===404){gone=true;if(lvl)lvl.hidden=true;say('Kamer verlopen. Scan de QR opnieuw.');}},function(){inflight--});}
 catch(_){inflight--;return false}

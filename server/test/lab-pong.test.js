@@ -1,4 +1,4 @@
-// /lab/pong: rooms in memory, the room's own SSE stream, POST /lab/pong/input, the QR code (vendored,
+// /pong: rooms in memory, the room's own SSE stream, POST /pong/input, the QR code (vendored,
 // server-side, no network), the game core and the controller script against a tiny fake DOM.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,9 +28,9 @@ async function startLab(opts = {}) {
     await new Promise((r) => server.close(r));
     await fs.rm(dir, { recursive: true, force: true });
   };
-  /** GET /lab/pong and return the room id from the page. */
+  /** GET /pong and return the room id from the page. */
   const newRoom = async () => {
-    const res = await fetch(`${base}/lab/pong`);
+    const res = await fetch(`${base}/pong`);
     assert.equal(res.status, 200);
     return /<body data-room="([^"]+)">/.exec(await res.text())[1];
   };
@@ -39,7 +39,7 @@ async function startLab(opts = {}) {
 
 let ipCounter = 1;
 const input = (base, body, { ip = `198.51.100.${ipCounter++ % 250}`, type = 'application/json' } = {}) =>
-  fetch(`${base}/lab/pong/input`, {
+  fetch(`${base}/pong/input`, {
     method: 'POST',
     headers: { 'content-type': type, 'x-forwarded-for': ip },
     body: typeof body === 'string' ? body : JSON.stringify(body),
@@ -72,11 +72,11 @@ const PAGE_CHECKS = (res) => {
   assert.equal(res.headers.get('access-control-allow-origin'), null);
 };
 
-test('GET /lab/pong: new room per GET, headers, CSP nonce, inline SVG QR to the controller, URL as text', async () => {
+test('GET /pong: new room per GET, headers, CSP nonce, inline SVG QR to the controller, URL as text', async () => {
   const lab = await startLab();
   try {
     const rooms = new Set();
-    for (const p of ['/lab/pong', '/lab/pong/', '/lab/pong?x=1']) {
+    for (const p of ['/pong', '/pong/', '/pong?x=1']) {
       const res = await fetch(lab.base + p);
       assert.equal(res.status, 200, p);
       PAGE_CHECKS(res);
@@ -91,7 +91,7 @@ test('GET /lab/pong: new room per GET, headers, CSP nonce, inline SVG QR to the 
       const room = /<body data-room="([^"]+)">/.exec(html)[1];
       assert.ok(isRoomId(room), room);
       rooms.add(room);
-      const ctrl = `https://carldrx.io/lab/pong/ctrl?room=${room}`;
+      const ctrl = `https://carldrx.io/pong/ctrl?room=${room}`;
       // QR: inline SVG whose encoded value is the controller URL, and the URL as plain text next to it
       assert.match(html, /<aside id="q"><svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 \d+ \d+"[^>]*role="img"/);
       assert.ok(html.includes(`data-qr="${ctrl}"`));
@@ -101,7 +101,7 @@ test('GET /lab/pong: new room per GET, headers, CSP nonce, inline SVG QR to the 
       assert.doesNotMatch(html, /<img|src=|<link|@import|url\(|data:image|innerHTML/);
       const urls = html.match(/https?:\/\/[^\s"'<)]+/g);
       assert.deepEqual([...new Set(urls)].sort(), [ctrl, 'http://www.w3.org/2000/svg'].sort());
-      assert.ok(html.includes("new EventSource('/lab/pong/events?room='+encodeURIComponent(room))"));
+      assert.ok(html.includes("new EventSource('/pong/events?room='+encodeURIComponent(room))"));
       assert.doesNotMatch(html, /\/lab\/events|\/lab\/tilt/);
     }
     assert.equal(rooms.size, 3);
@@ -113,19 +113,19 @@ test('GET /lab/pong: new room per GET, headers, CSP nonce, inline SVG QR to the 
   }
 });
 
-test('/lab/pong: HEAD makes no room, other methods 405, near-miss paths 404; LAB_PUBLIC_ORIGIN is used', async () => {
+test('/pong: HEAD makes no room, other methods 405, near-miss paths 404; LAB_PUBLIC_ORIGIN is used', async () => {
   const lab = await startLab({ publicOrigin: 'http://192.168.1.20:8789' });
   try {
-    const head = await fetch(lab.base + '/lab/pong', { method: 'HEAD' });
+    const head = await fetch(lab.base + '/pong', { method: 'HEAD' });
     assert.equal(head.status, 200);
     PAGE_CHECKS(head);
     assert.equal(lab.handler.pongRooms.size, 0);
-    const post = await fetch(lab.base + '/lab/pong', { method: 'POST' });
+    const post = await fetch(lab.base + '/pong', { method: 'POST' });
     assert.equal(post.status, 405);
     assert.equal(post.headers.get('allow'), 'GET, HEAD');
-    for (const p of ['/lab/pong/x', '/lab/pongg', '/lab/pong/events/', '/lab/pong/input/x']) assert.equal((await fetch(lab.base + p)).status, 404, p);
-    const html = await (await fetch(lab.base + '/lab/pong')).text();
-    assert.match(html, /<p id="u">http:\/\/192\.168\.1\.20:8789\/lab\/pong\/ctrl\?room=[A-Za-z0-9_-]{16}<\/p>/);
+    for (const p of ['/pong/x', '/pongg', '/pong/events/', '/pong/input/x', '/lab/pong', '/lab/pong/ctrl', '/lab/pong/input', '/lab/pong/events']) assert.equal((await fetch(lab.base + p)).status, 404, p);
+    const html = await (await fetch(lab.base + '/pong')).text();
+    assert.match(html, /<p id="u">http:\/\/192\.168\.1\.20:8789\/pong\/ctrl\?room=[A-Za-z0-9_-]{16}<\/p>/);
   } finally {
     await lab.stop();
   }
@@ -141,14 +141,14 @@ test('room flow: input reaches the room stream as event: tilt, not /lab/events a
   try {
     const room = await lab.newRoom();
     const other = await lab.newRoom();
-    const s = await openStream(`${lab.base}/lab/pong/events?room=${room}`);
+    const s = await openStream(`${lab.base}/pong/events?room=${room}`);
     assert.equal(s.res.status, 200);
     assert.equal(s.res.headers.get('content-type'), 'text/event-stream; charset=utf-8');
     assert.equal(s.res.headers.get('cache-control'), 'no-store');
     assert.equal(s.res.headers.get('x-robots-tag'), 'noindex');
     assert.equal(s.res.headers.get('x-accel-buffering'), 'no');
     await s.until((b) => b.startsWith('retry: 3000\n\n'), 'retry');
-    const o = await openStream(`${lab.base}/lab/pong/events?room=${other}`);
+    const o = await openStream(`${lab.base}/pong/events?room=${other}`);
     const lab0 = await openStream(`${lab.base}/lab/events`);
     await lab0.until(() => lab0.data('text').length === 1, 'first /lab text');
 
@@ -179,12 +179,12 @@ test('room flow: input reaches the room stream as event: tilt, not /lab/events a
   }
 });
 
-test('POST /lab/pong/input: clamp to [-90, 90], 1 decimal, no -0; repeats within 250 ms are skipped', async () => {
+test('POST /pong/input: clamp to [-90, 90], 1 decimal, no -0; repeats within 250 ms are skipped', async () => {
   let t = 1_000_000;
   const lab = await startLab({ now: () => t });
   try {
     const room = await lab.newRoom();
-    const s = await openStream(`${lab.base}/lab/pong/events?room=${room}`);
+    const s = await openStream(`${lab.base}/pong/events?room=${room}`);
     await s.until((b) => b.startsWith('retry'), 'retry');
     for (const beta of [500, -1e9, -0.04, 45.66, 45.66]) assert.equal((await input(lab.base, { room, beta })).status, 204);
     t += 250;
@@ -198,11 +198,11 @@ test('POST /lab/pong/input: clamp to [-90, 90], 1 decimal, no -0; repeats within
   }
 });
 
-test('POST /lab/pong/input: 400 / 404 / 405 / 413 / 415 and no event', async () => {
+test('POST /pong/input: 400 / 404 / 405 / 413 / 415 and no event', async () => {
   const lab = await startLab();
   try {
     const room = await lab.newRoom();
-    const s = await openStream(`${lab.base}/lab/pong/events?room=${room}`);
+    const s = await openStream(`${lab.base}/pong/events?room=${room}`);
     await s.until((b) => b.startsWith('retry'), 'retry');
     for (const body of ['{not json', '', '[]', 'null', '{}', `{"room":"${room}"}`, `{"room":"${room}","beta":"10"}`,
       `{"room":"${room}","beta":null}`, `{"room":"${room}","gamma":10}`, '{"beta":10}', '{"room":"short","beta":1}',
@@ -215,7 +215,7 @@ test('POST /lab/pong/input: 400 / 404 / 405 / 413 / 415 and no event', async () 
     assert.equal((await input(lab.base, { room, beta: 1 }, { type: 'application/x-www-form-urlencoded' })).status, 415);
     const big = JSON.stringify({ room, beta: 1, pad: 'x'.repeat(PONG_BODY_LIMIT) });
     assert.equal((await input(lab.base, big)).status, 413);
-    const get = await fetch(`${lab.base}/lab/pong/input`);
+    const get = await fetch(`${lab.base}/pong/input`);
     assert.equal(get.status, 405);
     assert.equal(get.headers.get('allow'), 'POST');
     await new Promise((r) => setTimeout(r, 50));
@@ -226,7 +226,7 @@ test('POST /lab/pong/input: 400 / 404 / 405 / 413 / 415 and no event', async () 
   }
 });
 
-test('POST /lab/pong/input: rate limit per IP (40/s), other IPs unaffected', async () => {
+test('POST /pong/input: rate limit per IP (40/s), other IPs unaffected', async () => {
   const lab = await startLab();
   try {
     const room = await lab.newRoom();
@@ -242,27 +242,27 @@ test('POST /lab/pong/input: rate limit per IP (40/s), other IPs unaffected', asy
   }
 });
 
-test('GET /lab/pong/events: unknown/missing/bad room 404, cap per room 503, only GET', async () => {
+test('GET /pong/events: unknown/missing/bad room 404, cap per room 503, only GET', async () => {
   const lab = await startLab({ pong: { maxClients: 2 } });
   try {
     for (const q of ['', '?room=', '?room=AAAAAAAAAAAAAAAA', '?room=x', '?room=%00']) {
-      assert.equal((await fetch(`${lab.base}/lab/pong/events${q}`)).status, 404, q);
+      assert.equal((await fetch(`${lab.base}/pong/events${q}`)).status, 404, q);
     }
     const room = await lab.newRoom();
-    const a = await openStream(`${lab.base}/lab/pong/events?room=${room}`);
-    const b = await openStream(`${lab.base}/lab/pong/events?room=${room}`);
-    const c = await fetch(`${lab.base}/lab/pong/events?room=${room}`);
+    const a = await openStream(`${lab.base}/pong/events?room=${room}`);
+    const b = await openStream(`${lab.base}/pong/events?room=${room}`);
+    const c = await fetch(`${lab.base}/pong/events?room=${room}`);
     assert.equal(c.status, 503);
     assert.equal(c.headers.get('retry-after'), '30');
     assert.equal(lab.handler.pongRooms.streams, 2);
     a.close();
     await new Promise((r) => setTimeout(r, 50));
     assert.equal(lab.handler.pongRooms.streams, 1);
-    const d = await openStream(`${lab.base}/lab/pong/events?room=${room}`);
+    const d = await openStream(`${lab.base}/pong/events?room=${room}`);
     assert.equal(d.res.status, 200);
     b.close();
     d.close();
-    assert.equal((await fetch(`${lab.base}/lab/pong/events?room=${room}`, { method: 'POST' })).status, 405);
+    assert.equal((await fetch(`${lab.base}/pong/events?room=${room}`, { method: 'POST' })).status, 405);
   } finally {
     await lab.stop();
   }
@@ -272,7 +272,7 @@ test('heartbeat: the room stream gets ": ping"', async () => {
   const lab = await startLab({ pong: { heartbeatMs: 30 } });
   try {
     const room = await lab.newRoom();
-    const s = await openStream(`${lab.base}/lab/pong/events?room=${room}`);
+    const s = await openStream(`${lab.base}/pong/events?room=${room}`);
     await s.until((b) => b.includes(': ping\n\n'), 'ping');
     s.close();
   } finally {
@@ -289,9 +289,9 @@ test('expiry: a room without stream and without input expires after the TTL (inj
     t += TTL - 1;
     assert.equal((await input(lab.base, { room, beta: 1 })).status, 204); // input keeps it alive
     t += TTL - 1;
-    assert.equal((await fetch(`${lab.base}/lab/pong/ctrl?room=${room}`)).status, 200);
+    assert.equal((await fetch(`${lab.base}/pong/ctrl?room=${room}`)).status, 200);
     // an open stream keeps it alive however long
-    const s = await openStream(`${lab.base}/lab/pong/events?room=${room}`);
+    const s = await openStream(`${lab.base}/pong/events?room=${room}`);
     await s.until((b) => b.startsWith('retry'), 'retry');
     t += 10 * TTL;
     assert.equal((await input(lab.base, { room, beta: 2 })).status, 204);
@@ -299,9 +299,9 @@ test('expiry: a room without stream and without input expires after the TTL (inj
     await new Promise((r) => setTimeout(r, 50));
     t += TTL; // no stream, no input
     assert.equal((await input(lab.base, { room, beta: 3 })).status, 404);
-    const ctrl = await fetch(`${lab.base}/lab/pong/ctrl?room=${room}`);
+    const ctrl = await fetch(`${lab.base}/pong/ctrl?room=${room}`);
     assert.equal(ctrl.status, 404);
-    assert.equal((await fetch(`${lab.base}/lab/pong/events?room=${room}`)).status, 404);
+    assert.equal((await fetch(`${lab.base}/pong/events?room=${room}`)).status, 404);
     assert.equal(lab.handler.pongRooms.size, 0);
   } finally {
     await lab.stop();
@@ -315,13 +315,13 @@ test('room cap: the oldest room without a stream is evicted; all rooms live -> c
     const r1 = await lab.newRoom();
     t += 1;
     const r2 = await lab.newRoom();
-    const s2 = await openStream(`${lab.base}/lab/pong/events?room=${r2}`);
+    const s2 = await openStream(`${lab.base}/pong/events?room=${r2}`);
     t += 1;
     const r3 = await lab.newRoom(); // evicts r1 (no stream), not r2
-    assert.equal((await fetch(`${lab.base}/lab/pong/ctrl?room=${r1}`)).status, 404);
-    assert.equal((await fetch(`${lab.base}/lab/pong/ctrl?room=${r2}`)).status, 200);
-    const s3 = await openStream(`${lab.base}/lab/pong/events?room=${r3}`);
-    const full = await fetch(`${lab.base}/lab/pong`);
+    assert.equal((await fetch(`${lab.base}/pong/ctrl?room=${r1}`)).status, 404);
+    assert.equal((await fetch(`${lab.base}/pong/ctrl?room=${r2}`)).status, 200);
+    const s3 = await openStream(`${lab.base}/pong/events?room=${r3}`);
+    const full = await fetch(`${lab.base}/pong`);
     assert.equal(full.status, 503);
     PAGE_CHECKS(full);
     const html = await full.text();
@@ -334,11 +334,11 @@ test('room cap: the oldest room without a stream is evicted; all rooms live -> c
   }
 });
 
-test('GET /lab/pong/ctrl: valid room -> controller with CSP nonce; unknown room -> calm 404 without script', async () => {
+test('GET /pong/ctrl: valid room -> controller with CSP nonce; unknown room -> calm 404 without script', async () => {
   const lab = await startLab();
   try {
     const room = await lab.newRoom();
-    for (const p of [`/lab/pong/ctrl?room=${room}`, `/lab/pong/ctrl/?room=${room}`]) {
+    for (const p of [`/pong/ctrl?room=${room}`, `/pong/ctrl/?room=${room}`]) {
       const res = await fetch(lab.base + p);
       assert.equal(res.status, 200, p);
       PAGE_CHECKS(res);
@@ -348,13 +348,13 @@ test('GET /lab/pong/ctrl: valid room -> controller with CSP nonce; unknown room 
       assert.ok(html.includes(`<body data-room="${room}">`));
       assert.match(html, /<button id="start" type="button" hidden>Start<\/button>/);
       for (const s of ['requestPermission', 'deviceorientation', 'e.beta', '0.8*filtered+0.2*raw', 'requestAnimationFrame',
-        "fetch('/lab/pong/input',{method:'POST'", "'Content-Type':'application/json'", 'prefers-reduced-motion: reduce', '.textContent=']) {
+        "fetch('/pong/input',{method:'POST'", "'Content-Type':'application/json'", 'prefers-reduced-motion: reduce', '.textContent=']) {
         assert.ok(html.includes(s), s);
       }
       assert.doesNotMatch(html, /innerHTML|https?:\/\/|<link|@import|src=|<canvas|<svg/);
     }
     for (const q of ['', '?room=', '?room=AAAAAAAAAAAAAAAA', '?room=<script>']) {
-      const res = await fetch(`${lab.base}/lab/pong/ctrl${q}`);
+      const res = await fetch(`${lab.base}/pong/ctrl${q}`);
       assert.equal(res.status, 404, q);
       PAGE_CHECKS(res);
       const html = await res.text();
@@ -362,9 +362,9 @@ test('GET /lab/pong/ctrl: valid room -> controller with CSP nonce; unknown room 
       assert.doesNotMatch(html, /<script|Error|\n\s+at /);
       assert.ok(html.length < 1200);
     }
-    const head = await fetch(`${lab.base}/lab/pong/ctrl?room=${room}`, { method: 'HEAD' });
+    const head = await fetch(`${lab.base}/pong/ctrl?room=${room}`, { method: 'HEAD' });
     assert.equal(head.status, 200);
-    assert.equal((await fetch(`${lab.base}/lab/pong/ctrl?room=${room}`, { method: 'POST' })).status, 405);
+    assert.equal((await fetch(`${lab.base}/pong/ctrl?room=${room}`, { method: 'POST' })).status, 405);
   } finally {
     await lab.stop();
   }
@@ -391,7 +391,7 @@ test('existing /lab, /lab/beweeg, /lab/tilt and /mcp still work next to Pong', a
 // ---- QR ----
 
 test('QR: valid symbol for the controller URL (finder patterns, size, format info for level M)', () => {
-  const url = 'https://carldrx.io/lab/pong/ctrl?room=AbCdEfGh_-012345';
+  const url = 'https://carldrx.io/pong/ctrl?room=AbCdEfGh_-012345';
   const m = qrMatrix(url);
   const n = m.length;
   assert.equal((n - 17) % 4, 0);
@@ -562,7 +562,7 @@ test('controller: Start -> permission; beta relative to the start position, ~20/
   await p.run(5);
   assert.ok(p.posts.length >= 1);
   assert.deepEqual(p.posts[0].body, { room: p.room, beta: 0 });
-  assert.equal(p.posts[0].url, '/lab/pong/input');
+  assert.equal(p.posts[0].url, '/pong/input');
   assert.equal(p.posts[0].opts.headers['Content-Type'], 'application/json');
   assert.equal(p.posts[0].opts.credentials, 'omit');
   p.posts.length = 0;
@@ -619,7 +619,7 @@ test('controller: refused, no sensor or reduced motion -> no POST, one short lin
 
 function runField({ reduced = false } = {}) {
   const room = 'AbCdEfGh_-012345';
-  const html = renderPongPage({ room, ctrlUrl: `https://carldrx.io/lab/pong/ctrl?room=${room}`, qr: '<svg></svg>', nonce: 'bm9uY2U=' });
+  const html = renderPongPage({ room, ctrlUrl: `https://carldrx.io/pong/ctrl?room=${room}`, qr: '<svg></svg>', nonce: 'bm9uY2U=' });
   const src = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)[1];
   const rects = [];
   const ctx = { setTransform() {}, fillRect: (x, y, w, h) => rects.push({ x, y, w, h }), set fillStyle(_) {} };
@@ -660,7 +660,7 @@ function runField({ reduced = false } = {}) {
 test('laptop script: room stream, tilt moves the left paddle, then it stays put without input; room gone -> note', () => {
   const p = runField();
   assert.equal(p.sources.length, 1);
-  assert.equal(p.sources[0].url, '/lab/pong/events?room=AbCdEfGh_-012345');
+  assert.equal(p.sources[0].url, '/pong/events?room=AbCdEfGh_-012345');
   p.frame(2);
   const mid = p.paddle().y;
   p.tilt(-25); // forward = up, full range

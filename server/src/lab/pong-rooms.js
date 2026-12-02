@@ -1,6 +1,6 @@
-// Pong rooms: in memory only (nothing on disk). One room = one laptop tab on /lab/pong plus the
-// iPhone controller on /lab/pong/ctrl?room=<id>. The server only relays the controller's tilt to the
-// room's own SSE stream (GET /lab/pong/events?room=<id>); the game itself runs in the laptop's browser.
+// Pong rooms: in memory only (nothing on disk). One room = one laptop tab on /pong plus the
+// iPhone controller on /pong/ctrl?room=<id>. The server only relays the controller's tilt to the
+// room's own SSE stream (GET /pong/events?room=<id>); the game itself runs in the laptop's browser.
 // Completely separate from the /lab text channel (live.js): nothing here touches /lab/events.
 //
 // Stream format (documented in LAB.md):
@@ -10,7 +10,7 @@
 //   : ping                           SSE comment every ~25 s
 //
 // A room expires after ROOM_TTL_MS without an open stream and without input. When MAX_ROOMS is reached,
-// the oldest room without an open stream is evicted (so opening /lab/pong many times cannot lock out a
+// the oldest room without an open stream is evicted (so opening /pong many times cannot lock out a
 // laptop that is actually playing); only when every room has a stream, creating a room fails.
 
 import crypto from 'node:crypto';
@@ -114,7 +114,7 @@ export function createPongRooms({
   }
 
   /**
-   * GET /lab/pong/events?room=<id>. Returns 'ok', 'unknown' (caller sends 404) or 'full' (caller sends 503).
+   * GET /pong/events?room=<id>. Returns 'ok', 'unknown' (caller sends 404) or 'full' (caller sends 503).
    * On 'ok' the response stays open.
    */
   function connect(id, req, res) {
