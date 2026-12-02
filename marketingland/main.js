@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Font } from 'three/addons/loaders/FontLoader.js';
 import { TTFLoader } from 'three/addons/loaders/TTFLoader.js';
-import { createSky } from './sky.js?v=8';
+import { createSky } from './sky.js?v=9';
 import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
 
 // Labels are painted onto canvases, so wait (briefly) for the display font.
@@ -13,7 +13,7 @@ await Promise.race([
 
 // Typeface for the standing 3D letters: the same comic display face (Bangers) as the painted labels
 const letterFont = await new TTFLoader()
-  .loadAsync('fonts/Bangers-Regular.ttf?v=6')
+  .loadAsync('fonts/Bangers-Regular.ttf?v=7')
   .then((json) => new Font(json))
   .catch(() => null);
 

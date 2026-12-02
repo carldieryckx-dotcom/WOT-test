@@ -68,7 +68,8 @@ carldrx.io {
 		reverse_proxy 127.0.0.1:8789
 	}
 
-	# Publieke site (Marketingland)
+	# Publieke site: homepage (/ -> index.html) en Marketingland (/marketingland/).
+	# file_server stuurt /marketingland zelf door naar /marketingland/.
 	handle {
 		file_server {
 			hide .git .github .gitignore server lib functions *.md
