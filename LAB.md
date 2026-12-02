@@ -6,7 +6,7 @@ Een experimentele, minimalistische pagina met één tekst, die Carl vanuit de Cl
 - **Connector:** `https://carldrx.io/mcp/<geheim>` is een MCP-server (Streamable HTTP, JSON-RPC over `POST`, antwoord in `application/json`) met twee tools:
   - `set_text(text)`: vervangt de tekst; lege string wist de pagina.
   - `get_text()`: geeft de huidige tekst terug.
-- **Live:** laat het tabblad op `/lab` gewoon open. Zodra `set_text` slaagt, verschijnt de nieuwe tekst vanzelf (korte fade), zonder te verversen. Zie [Live updates](#live-updates).
+- **Live:** laat het tabblad op `/lab` gewoon open. Zodra `set_text` slaagt, verschijnt de nieuwe tekst vanzelf met een typmachine-effect, zonder te verversen. Zie [Live updates](#live-updates) en [Typmachine-effect](#typmachine-effect).
 - **Opslag:** één bestand `${LAB_DATA_DIR:-/var/lib/lab}/text.txt`, buiten de repo en de webroot, atomair geschreven (tijdelijk bestand + rename).
 - **Regels voor de tekst:** maximaal **2000 Unicode-tekens** (code points, dus een emoji telt als 1; geen bytes). Control characters behalve regeleinde en tab worden verwijderd, de uiteinden getrimd. Te lang: de tool geeft een foutmelding en er verandert niets.
 
@@ -24,9 +24,20 @@ Een experimentele, minimalistische pagina met één tekst, die Carl vanuit de Cl
 - Headers: `text/event-stream; charset=utf-8`, `Cache-Control: no-store`, `X-Robots-Tag: noindex`, `Connection: keep-alive`, `X-Accel-Buffering: no`.
 - Maximaal 50 gelijktijdige streams; daarboven `503` met `Retry-After: 30`. Een client die wegvalt, geeft zijn plek meteen vrij; een client die niet bijhoudt (>64 KB in de wachtrij), wordt afgesloten. Alleen `GET` (`HEAD`/`POST` → `405`).
 - `GET /lab/text` geeft `{"text":"..."}` (`no-store`, `noindex`): de terugvaloptie voor de pagina.
-- De pagina heeft één klein inline script (`EventSource('/lab/events')`) dat de tekst via `textContent` zet, nooit als HTML. Valt de stream definitief weg (bv. `503`) of faalt hij drie keer na elkaar, dan pollt de pagina elke 8 s `/lab/text` en probeert ze na 30 s opnieuw SSE; zodra SSE weer werkt, stopt het pollen.
+- De pagina heeft één klein inline script (`EventSource('/lab/events')`) dat de tekst via `textContent` zet, nooit als HTML (met het typmachine-effect, zie hieronder). Valt de stream definitief weg (bv. `503`) of faalt hij drie keer na elkaar, dan pollt de pagina elke 8 s `/lab/text` en probeert ze na 30 s opnieuw SSE; zodra SSE weer werkt, stopt het pollen.
 - CSP van `/lab`: `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-<per response>'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. Het script draait via een nonce die per response nieuw is, dus geen `'unsafe-inline'` voor scripts.
 - Logs: `lab-mcp GET events 200` (één regel per stream, bij het sluiten) en `lab-mcp GET text 200`.
+
+## Typmachine-effect
+
+- **Nieuwe tekst** (SSE-event of poll): de zichtbare tekst wordt teken voor teken gewist (backspace), daarna wordt de nieuwe tekst teken voor teken getypt.
+- **Eerste load:** het script maakt de server-tekst meteen leeg (zelfde tick, geen flits) en typt hem in. Zonder JavaScript blijft gewoon de server-tekst staan.
+- **Tempo:** typen 50 ms per teken, wissen 25 ms. Per fase hooguit ~3 s: bij lange tekst gaat het tempo evenredig omhoog (heel snel tempo: meerdere tekens per frame van 16 ms). Tekens zijn Unicode-codepunten, een emoji is één aanslag.
+- **Afbreken:** komt er een nieuwere tekst terwijl er nog getypt of gewist wordt, dan wist de pagina vanaf wat er op dat moment staat en typt ze alleen de nieuwste tekst. Geen wachtrij van tussenliggende teksten; dezelfde tekst opnieuw doet niets.
+- **Lege staat:** het streepje is de eindstaat, niet getypt. Inhoud → leeg: backspace tot leeg, dan het streepje. Leeg → inhoud: streepje weg, dan typen.
+- **Cursor:** een dun streepje via CSS `main.tw::after` (dus geen extra node en niet in `textContent`). Vast tijdens typen/wissen, rustig knipperend als de tekst klaar is, niet bij het lege streepje. `aria-busy` staat aan zolang de animatie loopt.
+- **`prefers-reduced-motion: reduce`:** geen animatie, geen cursor: de tekst wisselt meteen. Wordt live gecontroleerd bij elke wissel. De vroegere fade is weg.
+- **Code:** de kern zit DOM-vrij in `server/src/lab/typewriter.js` (`createTypewriter`, timers en render geïnjecteerd) en wordt via `toString()` in het inline script gezet (dus nog altijd geen externe scripts, CSP met nonce ongewijzigd). Tests: `server/test/lab-typewriter.test.js`, met een nep-klok en het echte pagina-script tegen een mini-DOM.
 
 ## Code
 
@@ -36,9 +47,11 @@ Een experimentele, minimalistische pagina met één tekst, die Carl vanuit de Cl
 | `server/src/lab/app.js` | HTTP: routes (`/lab`, `/lab/events`, `/lab/text`, `/mcp`), geheim, rate limit, body-limiet, logging |
 | `server/src/lab/mcp.js` | MCP/JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`, notificaties |
 | `server/src/lab/page.js` | HTML-template met inline CSS, escaping, het live-script en de CSP met nonce |
+| `server/src/lab/typewriter.js` | typmachine-kern (DOM-vrij, ingevoegd in het live-script) |
 | `server/src/lab/live.js` | SSE-hub voor `/lab/events`: eerste event, broadcast, heartbeat, limiet |
 | `server/src/lab/store.js` | lezen/schrijven van `text.txt` |
 | `server/test/lab.test.js` | tests (dummy-geheim, tijdelijke map) |
+| `server/test/lab-typewriter.test.js` | tests van het typmachine-effect |
 
 Gebruikt alleen Node 22 zelf, geen extra dependencies, en raakt de marathon-API (8788) niet.
 
