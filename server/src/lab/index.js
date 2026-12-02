@@ -19,7 +19,8 @@ try {
 }
 
 const store = createStore(config.dataDir);
-const server = http.createServer(createLabHandler({ secret: config.secret, store }));
+const handler = createLabHandler({ secret: config.secret, store });
+const server = http.createServer(handler);
 server.requestTimeout = 15_000;
 server.headersTimeout = 10_000;
 server.listen(config.port, config.host, () => {
@@ -29,6 +30,7 @@ server.listen(config.port, config.host, () => {
 
 const stop = () => {
   server.close(() => process.exit(0));
+  handler.closeStreams(); // open /lab/events streams would otherwise keep the server alive
   setTimeout(() => process.exit(0), 5000).unref();
 };
 process.on('SIGTERM', stop);

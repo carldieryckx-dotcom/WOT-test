@@ -1,4 +1,5 @@
-// HTTP layer of the lab service: GET /lab (page) and POST /mcp/<secret> (MCP, Streamable HTTP).
+// HTTP layer of the lab service: GET /lab (page), GET /lab/events (live updates, SSE),
+// GET /lab/text (JSON, polling fallback) and POST /mcp/<secret> (MCP, Streamable HTTP).
 // Plain node:http, no framework, so it stays fully separate from the marathon API.
 //
 // Security rules (see LAB.md):
@@ -7,8 +8,9 @@
 // - rate limit per client IP and a body limit on the MCP route.
 
 import crypto from 'node:crypto';
-import { renderPage, PAGE_HEADERS } from './page.js';
+import { renderPage, PAGE_HEADERS, pageHeaders } from './page.js';
 import { handleMessage } from './mcp.js';
+import { createLiveHub, safeJson, SSE_MAX_CLIENTS, SSE_HEARTBEAT_MS } from './live.js';
 
 export const MIN_SECRET_LENGTH = 32;
 export const BODY_LIMIT = 16 * 1024;
@@ -94,11 +96,29 @@ function readBody(req, limit) {
 
 /**
  * Builds the request handler.
- * @param {{secret: string, store: ReturnType<import('./store.js').createStore>, log?: (line: string) => void, now?: () => number}} opts
+ * @param {{secret: string, store: ReturnType<import('./store.js').createStore>, log?: (line: string) => void, now?: () => number,
+ *   maxSseClients?: number, heartbeatMs?: number}} opts
  */
-export function createLabHandler({ secret, store, log = (line) => console.log(line), now = () => Date.now() }) {
+export function createLabHandler({
+  secret,
+  store: baseStore,
+  log = (line) => console.log(line),
+  now = () => Date.now(),
+  maxSseClients = SSE_MAX_CLIENTS,
+  heartbeatMs = SSE_HEARTBEAT_MS,
+}) {
   const secretHash = sha256(secret);
   const allow = createRateLimiter(RATE_LIMIT, RATE_WINDOW_MS, now);
+  const live = createLiveHub({ read: () => baseStore.read(), maxClients: maxSseClients, heartbeatMs });
+  // Every successful write (set_text) is pushed to the open /lab tabs.
+  const store = {
+    ...baseStore,
+    async write(input) {
+      const text = await baseStore.write(input);
+      live.broadcast(text);
+      return text;
+    },
+  };
 
   async function handleMcp(req, res) {
     if (!allow(clientIp(req))) return send(res, 429, { 'Retry-After': '60', 'Content-Type': 'text/plain; charset=utf-8' }, 'Too many requests');
@@ -155,26 +175,66 @@ export function createLabHandler({ secret, store, log = (line) => console.log(li
     } catch {
       text = ''; // unreadable file: show the calm empty state, not an error
     }
-    const html = renderPage(text);
-    res.writeHead(200, { ...PAGE_HEADERS, 'Content-Length': Buffer.byteLength(html) });
+    const nonce = crypto.randomBytes(16).toString('base64');
+    const html = renderPage(text, nonce);
+    res.writeHead(200, { ...pageHeaders(nonce), 'Content-Length': Buffer.byteLength(html) });
     res.end(req.method === 'HEAD' ? undefined : html);
   }
 
-  return async function handler(req, res) {
+  async function handleEvents(req, res) {
+    if (req.method !== 'GET') return send(res, 405, { Allow: 'GET' });
+    return live.connect(req, res);
+  }
+
+  async function handleText(req, res) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { Allow: 'GET, HEAD' });
+    let text = '';
+    try {
+      text = await baseStore.read();
+    } catch {
+      text = '';
+    }
+    const body = safeJson({ text });
+    res.writeHead(200, { ...MCP_HEADERS, 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) });
+    res.end(req.method === 'HEAD' ? undefined : body);
+  }
+
+  async function handler(req, res) {
     const [pathname] = (req.url || '').split('?');
     const isMcp = pathname === '/mcp' || pathname.startsWith('/mcp/');
-    // Never log the URL or path (it contains the secret); only method, status and JSON-RPC method.
-    res.on('finish', () => {
-      const route = isMcp ? 'mcp' : pathname === '/lab' || pathname === '/lab/' ? 'lab' : 'other';
+    const route = isMcp
+      ? 'mcp'
+      : pathname === '/lab' || pathname === '/lab/'
+        ? 'lab'
+        : pathname === '/lab/events'
+          ? 'events'
+          : pathname === '/lab/text'
+            ? 'text'
+            : 'other';
+    // Never log the URL or path (it contains the secret); only method, route, status and JSON-RPC method.
+    // One line per request: on 'finish', or on 'close' for a stream the client closed (SSE).
+    let logged = false;
+    const logLine = () => {
+      if (logged) return;
+      logged = true;
       log(`lab-mcp ${req.method} ${route} ${res.statusCode}${res.rpcMethods ? ` ${res.rpcMethods}` : ''}`);
-    });
+    };
+    res.on('finish', logLine);
+    res.on('close', logLine);
     try {
-      if (isMcp) return await handleMcp(req, res);
-      if (pathname === '/lab' || pathname === '/lab/') return await handlePage(req, res);
+      if (route === 'mcp') return await handleMcp(req, res);
+      if (route === 'lab') return await handlePage(req, res);
+      if (route === 'events') return await handleEvents(req, res);
+      if (route === 'text') return await handleText(req, res);
       return notFound(res);
     } catch {
       if (!res.headersSent) send(res, 500, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Internal error');
       else res.destroy();
     }
-  };
+  }
+  /** Ends the open SSE streams, so a shutdown does not wait for them. */
+  handler.closeStreams = () => live.closeAll();
+  /** Number of open SSE streams (for tests and diagnostics). */
+  Object.defineProperty(handler, 'liveClients', { get: () => live.size });
+  return handler;
 }

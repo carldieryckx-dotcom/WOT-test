@@ -1,16 +1,27 @@
-// Server-rendered /lab page: one centred block of plain text, no scripts, no external requests.
+// Server-rendered /lab page: one centred block of plain text, no external requests.
+// A small inline script (CSP nonce per response) keeps the text live via GET /lab/events (SSE),
+// with a quiet polling fallback on GET /lab/text. Text is only ever set via textContent.
 
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (ch) => ESCAPES[ch]);
 
+const CSP_TAIL = "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/** Headers without a script source (error responses such as 405). */
 export const PAGE_HEADERS = {
   'Content-Type': 'text/html; charset=utf-8',
   'Cache-Control': 'no-store',
   'X-Robots-Tag': 'noindex, nofollow, noarchive, nosnippet',
-  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; ${CSP_TAIL}`,
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
 };
+
+/** Headers for the page itself: only the inline script carrying this nonce may run, and it may only talk to this origin. */
+export const pageHeaders = (nonce) => ({
+  ...PAGE_HEADERS,
+  'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src 'self'; ${CSP_TAIL}`,
+});
 
 const CSS = `
 :root{color-scheme:light dark;--bg:#f6f5f1;--fg:#1c1c1a;--muted:#b9b6ad}
@@ -23,9 +34,36 @@ background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe 
 main{max-width:36rem;width:100%;font-size:clamp(1.25rem,1rem + 1.2vw,1.75rem);line-height:1.6;letter-spacing:-.005em;
 text-align:center;white-space:pre-wrap;overflow-wrap:anywhere;hyphens:auto}
 main.empty{color:var(--muted)}
+main{transition:opacity .18s ease}
+main.fade{opacity:0}
+@media (prefers-reduced-motion:reduce){main{transition:none}}
 `.trim();
 
-export function renderPage(text) {
+// Live updates. SSE first; if it closes for good or keeps failing, poll /lab/text every 8 s
+// and try SSE again after 30 s. Every (re)connect starts with the current text.
+const SCRIPT = `
+(function(){
+var m=document.querySelector('main');if(!m)return;
+var cur=m.classList.contains('empty')?'':m.textContent,es=null,poll=null,retry=null,fails=0;
+function show(t){if(typeof t!=='string'||t===cur)return;cur=t;m.classList.add('fade');
+setTimeout(function(){if(t!==cur)return;if(t){m.textContent=t;m.classList.remove('empty');m.removeAttribute('aria-label');}
+else{m.textContent='\u2014';m.classList.add('empty');m.setAttribute('aria-label','Geen tekst');}
+m.classList.remove('fade');},180);}
+function fetchText(){fetch('/lab/text',{cache:'no-store',credentials:'omit'}).then(function(r){return r.ok?r.json():null})
+.then(function(d){if(d)show(d.text)}).catch(function(){});}
+function startPoll(){if(!poll){poll=setInterval(fetchText,8000);fetchText();}}
+function stopPoll(){if(poll){clearInterval(poll);poll=null;}}
+function connect(){retry=null;if(!window.EventSource){startPoll();return;}
+es=new EventSource('/lab/events');
+es.onopen=function(){fails=0;stopPoll();};
+es.addEventListener('text',function(e){try{show(JSON.parse(e.data).text)}catch(_){}});
+es.onerror=function(){fails++;if(es.readyState===2||fails>=3){es.close();startPoll();if(!retry)retry=setTimeout(connect,30000);}};}
+connect();
+})();
+`.trim();
+
+/** @param {string} text  @param {string} nonce  base64 nonce, must match the CSP of this response */
+export function renderPage(text, nonce) {
   const body = text
     ? `<main>${escapeHtml(text)}</main>`
     : '<main class="empty" aria-label="Geen tekst">—</main>';
@@ -39,7 +77,9 @@ export function renderPage(text) {
 <title>lab</title>
 <style>${CSS}</style>
 </head>
-<body>${body}</body>
+<body>${body}
+<script nonce="${escapeHtml(nonce)}">${SCRIPT}</script>
+</body>
 </html>
 `;
 }
