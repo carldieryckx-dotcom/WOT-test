@@ -16,7 +16,7 @@ import { renderBeweegPage } from './beweeg.js';
 import { handleMessage } from './mcp.js';
 import { createLiveHub, safeJson, SSE_MAX_CLIENTS, SSE_HEARTBEAT_MS } from './live.js';
 import { createPongRooms, ROOM_TTL_MS, ROOM_MAX_CLIENTS, ROOM_HEARTBEAT_MS, MAX_ROOMS, isRoomId } from './pong-rooms.js';
-import { renderPongPage, renderPongCtrlPage, renderPongMessage } from './pong.js';
+import { renderPongPage, renderPongChoice, renderPongCtrlPage, renderPongMessage } from './pong.js';
 import { qrSvg } from './qr.js';
 
 export const MIN_SECRET_LENGTH = 32;
@@ -29,7 +29,7 @@ export const TILT_RATE_WINDOW_MS = 1000;
 /** Same rounded gamma as the previous broadcast is skipped, unless this long ago (liveness tick for /lab). */
 export const TILT_REPEAT_MS = 250;
 export const PONG_BODY_LIMIT = 256;
-export const PONG_RATE_LIMIT = 40; // requests per second per IP on /pong/input (the controller sends ~20/s)
+export const PONG_RATE_LIMIT = 80; // requests per second per IP on /pong/input (each controller sends ~30/s; two phones on one wifi share an IP)
 export const PONG_RATE_WINDOW_MS = 1000;
 export const DEFAULT_PUBLIC_ORIGIN = 'https://carldrx.io';
 
@@ -273,30 +273,43 @@ export function createLabHandler({
     res.writeHead(status, { ...(nonce ? pageHeaders(nonce) : PAGE_HEADERS), 'Content-Length': Buffer.byteLength(html) });
     res.end(req.method === 'HEAD' ? undefined : html);
   }
-  const roomParam = (req) => new URLSearchParams((req.url || '').split('?')[1] || '').get('room');
+  const query = (req) => new URLSearchParams((req.url || '').split('?')[1] || '');
+  const roomParam = (req) => query(req).get('room');
 
-  // GET /pong: every GET makes a new room (HEAD does not) and shows its QR code.
+  // GET /pong: the choice (1 or 2 players), no room yet. GET /pong?spelers=1|2 makes a new room in that
+  // mode and shows one QR code (1 player) or two (2 players, left and right). HEAD never makes a room.
   async function handlePong(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { ...PAGE_HEADERS, Allow: 'GET, HEAD' });
+    const players = { 1: 1, 2: 2 }[query(req).get('spelers')];
+    if (!players) return sendHtml(req, res, 200, renderPongChoice());
     if (req.method === 'HEAD') {
       res.writeHead(200, PAGE_HEADERS);
       return res.end();
     }
-    const room = rooms.create();
+    const room = rooms.create(players);
     if (!room) return sendHtml(req, res, 503, renderPongMessage('Even te druk. Probeer het zo meteen opnieuw.'));
-    const ctrlUrl = `${origin}/pong/ctrl?room=${room}`;
+    const sides = players === 2 ? ['left', 'right'] : ['left'];
+    const qrs = sides.map((side) => {
+      const url = players === 2 ? `${origin}/pong/ctrl?room=${room}&side=${side}` : `${origin}/pong/ctrl?room=${room}`;
+      const label = players === 2 ? `QR-code naar de controller ${side === 'left' ? 'links' : 'rechts'}` : 'QR-code naar de controller';
+      return { side, url, svg: qrSvg(url, { label }) };
+    });
     const nonce = crypto.randomBytes(16).toString('base64');
-    const qr = qrSvg(ctrlUrl, { label: 'QR-code naar de controller' });
-    return sendHtml(req, res, 200, renderPongPage({ room, ctrlUrl, qr, nonce }), nonce);
+    return sendHtml(req, res, 200, renderPongPage({ room, players, qrs, nonce }), nonce);
   }
 
-  // GET /pong/ctrl?room=<id>: the iPhone controller; unknown or expired room: calm 404 page.
+  // GET /pong/ctrl?room=<id>[&side=left|right]: the iPhone controller for one side (default left; a
+  // 2-player room needs the side). Unknown or expired room, or a side the room does not have: calm 404.
   async function handlePongCtrl(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { ...PAGE_HEADERS, Allow: 'GET, HEAD' });
-    const room = roomParam(req);
-    if (!rooms.has(room)) return sendHtml(req, res, 404, renderPongMessage('Deze kamer bestaat niet (meer). Scan de QR-code opnieuw.'));
+    const q = query(req);
+    const room = q.get('room');
+    const players = rooms.players(room);
+    const side = q.get('side') ?? (players === 1 ? 'left' : null);
+    const ok = side === 'left' ? players > 0 : side === 'right' && players === 2;
+    if (!ok) return sendHtml(req, res, 404, renderPongMessage('Deze kamer bestaat niet (meer). Scan de QR-code opnieuw.'));
     const nonce = crypto.randomBytes(16).toString('base64');
-    return sendHtml(req, res, 200, renderPongCtrlPage({ room, nonce }), nonce);
+    return sendHtml(req, res, 200, renderPongCtrlPage({ room, side, label: players === 2, nonce }), nonce);
   }
 
   // GET /pong/events?room=<id>: the room's own SSE stream (never /lab/events).
@@ -307,8 +320,9 @@ export function createLabHandler({
     if (result === 'full') return send(res, 503, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '30' }, 'Too many live connections');
   }
 
-  // POST /pong/input {"room":"<id>","beta":n}: same trade-off as /lab/tilt (public, no secret, clamped,
-  // rate limited, tiny body, only application/json, no CORS). It can only move a paddle in that one room.
+  // POST /pong/input {"room":"<id>","side":"left|right","beta":n}, {..,"start":true} or {..,"join":true}
+  // (side optional, default left): same trade-off as /lab/tilt (public, no secret, clamped, rate limited,
+  // tiny body, only application/json, no CORS). It can only move a paddle in, or start, that one room.
   async function handlePongInput(req, res) {
     const plain = { 'Content-Type': 'text/plain; charset=utf-8' };
     if (req.method !== 'POST') return send(res, 405, { ...plain, Allow: 'POST' }, 'Method not allowed');
@@ -328,10 +342,21 @@ export function createLabHandler({
       body = null;
     }
     const room = body?.room;
-    let beta = body?.beta;
-    if (!isRoomId(room) || typeof beta !== 'number' || !Number.isFinite(beta)) return send(res, 400, plain, 'Bad request');
-    beta = Math.round(Math.max(-90, Math.min(90, beta)) * 10) / 10 || 0; // clamp, 1 decimal, no -0
-    if (!rooms.input(room, beta)) return send(res, 404, plain, 'Not found');
+    const side = body?.side ?? 'left';
+    if (!isRoomId(room) || (side !== 'left' && side !== 'right')) return send(res, 400, plain, 'Bad request');
+    const kinds = ['beta', 'start', 'join'].filter((k) => body[k] !== undefined);
+    if (kinds.length !== 1) return send(res, 400, plain, 'Bad request');
+    let ok;
+    if (kinds[0] === 'start' || kinds[0] === 'join') {
+      if (body[kinds[0]] !== true) return send(res, 400, plain, 'Bad request');
+      ok = kinds[0] === 'start' ? rooms.start(room, side) : rooms.join(room, side);
+    } else {
+      let beta = body.beta;
+      if (typeof beta !== 'number' || !Number.isFinite(beta)) return send(res, 400, plain, 'Bad request');
+      beta = Math.round(Math.max(-90, Math.min(90, beta)) * 10) / 10 || 0; // clamp, 1 decimal, no -0
+      ok = rooms.input(room, side, beta);
+    }
+    if (!ok) return send(res, 404, plain, 'Not found');
     return send(res, 204);
   }
 
