@@ -1,5 +1,6 @@
-// HTTP layer of the lab service: GET /lab (page), GET /lab/events (live updates, SSE),
-// GET /lab/text (JSON, polling fallback) and POST /mcp/<secret> (MCP, Streamable HTTP).
+// HTTP layer of the lab service: GET /lab (page), GET /lab/beweeg (tilt page for iPhone),
+// GET /lab/events (live updates, SSE), GET /lab/text (JSON, polling fallback) and
+// POST /mcp/<secret> (MCP, Streamable HTTP).
 // Plain node:http, no framework, so it stays fully separate from the marathon API.
 //
 // Security rules (see LAB.md):
@@ -9,6 +10,7 @@
 
 import crypto from 'node:crypto';
 import { renderPage, PAGE_HEADERS, pageHeaders } from './page.js';
+import { renderBeweegPage } from './beweeg.js';
 import { handleMessage } from './mcp.js';
 import { createLiveHub, safeJson, SSE_MAX_CLIENTS, SSE_HEARTBEAT_MS } from './live.js';
 
@@ -39,6 +41,14 @@ const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest();
 const secretMatches = (expectedHash, given) => given != null && crypto.timingSafeEqual(expectedHash, sha256(given));
 
 const MCP_HEADERS = { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex', 'X-Content-Type-Options': 'nosniff' };
+const LAB_ROUTES = new Map([
+  ['/lab', 'lab'],
+  ['/lab/', 'lab'],
+  ['/lab/beweeg', 'beweeg'],
+  ['/lab/beweeg/', 'beweeg'],
+  ['/lab/events', 'events'],
+  ['/lab/text', 'text'],
+]);
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
 function send(res, status, headers = {}, body = '') {
@@ -167,7 +177,7 @@ export function createLabHandler({
     return sendJson(res, 200, batch ? responses : responses[0]);
   }
 
-  async function handlePage(req, res) {
+  async function handlePage(req, res, render = renderPage) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { ...PAGE_HEADERS, Allow: 'GET, HEAD' });
     let text = '';
     try {
@@ -176,7 +186,7 @@ export function createLabHandler({
       text = ''; // unreadable file: show the calm empty state, not an error
     }
     const nonce = crypto.randomBytes(16).toString('base64');
-    const html = renderPage(text, nonce);
+    const html = render(text, nonce);
     res.writeHead(200, { ...pageHeaders(nonce), 'Content-Length': Buffer.byteLength(html) });
     res.end(req.method === 'HEAD' ? undefined : html);
   }
@@ -202,15 +212,7 @@ export function createLabHandler({
   async function handler(req, res) {
     const [pathname] = (req.url || '').split('?');
     const isMcp = pathname === '/mcp' || pathname.startsWith('/mcp/');
-    const route = isMcp
-      ? 'mcp'
-      : pathname === '/lab' || pathname === '/lab/'
-        ? 'lab'
-        : pathname === '/lab/events'
-          ? 'events'
-          : pathname === '/lab/text'
-            ? 'text'
-            : 'other';
+    const route = isMcp ? 'mcp' : LAB_ROUTES.get(pathname) || 'other';
     // Never log the URL or path (it contains the secret); only method, route, status and JSON-RPC method.
     // One line per request: on 'finish', or on 'close' for a stream the client closed (SSE).
     let logged = false;
@@ -224,6 +226,7 @@ export function createLabHandler({
     try {
       if (route === 'mcp') return await handleMcp(req, res);
       if (route === 'lab') return await handlePage(req, res);
+      if (route === 'beweeg') return await handlePage(req, res, renderBeweegPage);
       if (route === 'events') return await handleEvents(req, res);
       if (route === 'text') return await handleText(req, res);
       return notFound(res);

@@ -3,6 +3,7 @@
 Een experimentele, minimalistische pagina met één tekst, die Carl vanuit de Claude-app vult via een eigen MCP-connector.
 
 - **Pagina:** `https://carldrx.io/lab` toont één tekstblok, gecentreerd, als platte tekst (HTML en markdown worden niet uitgevoerd, regeleinden blijven). Geen externe scripts of requests, licht/donker volgt `prefers-color-scheme`. Publiek leesbaar maar niet indexeerbaar (`X-Robots-Tag`, `<meta name="robots">`, `Cache-Control: no-store`) en er linkt niets naartoe. Geen tekst: een rustig streepje.
+- **Beweeg (iPhone):** `https://carldrx.io/lab/beweeg` (ook `/lab/beweeg/`) toont dezelfde tekst groot en wit op zwart, en laat hem links/rechts meebewegen met de kanteling van de telefoon. Zie [Beweeg](#beweeg-iphone).
 - **Connector:** `https://carldrx.io/mcp/<geheim>` is een MCP-server (Streamable HTTP, JSON-RPC over `POST`, antwoord in `application/json`) met twee tools:
   - `set_text(text)`: vervangt de tekst; lege string wist de pagina.
   - `get_text()`: geeft de huidige tekst terug.
@@ -39,19 +40,31 @@ Een experimentele, minimalistische pagina met één tekst, die Carl vanuit de Cl
 - **`prefers-reduced-motion: reduce`:** geen animatie, geen cursor: de tekst wisselt meteen. Wordt live gecontroleerd bij elke wissel. De vroegere fade is weg.
 - **Code:** de kern zit DOM-vrij in `server/src/lab/typewriter.js` (`createTypewriter`, timers en render geïnjecteerd) en wordt via `toString()` in het inline script gezet (dus nog altijd geen externe scripts, CSP met nonce ongewijzigd). Tests: `server/test/lab-typewriter.test.js`, met een nep-klok en het echte pagina-script tegen een mini-DOM.
 
+## Beweeg (iPhone)
+
+- **URL:** `https://carldrx.io/lab/beweeg` (of `/lab/beweeg/`). Bedoeld voor iPhone/Safari in portrait. Op de pagina staat alleen de tekst: geen titel, uitleg of nav.
+- **Start:** onderaan één kleine knop `Start`. Tik erop: Safari vraagt toestemming voor beweging en richting (`DeviceOrientationEvent.requestPermission`, kan alleen na een tik). Bij **Sta toe** verdwijnt de knop en beweegt de tekst mee. Geweigerd, fout of geen sensor: knop weg, tekst blijft stil staan, geen melding. Toestemming per bezoek opnieuw; eerder geweigerd in Safari: herlaad de pagina of reset via de Safari-instellingen van de site.
+- **Beweging:** `gamma` (links/rechts kantelen) × 5 px, met een low-pass (`0.8 × vorige + 0.2 × nieuw`) en begrensd zodat de tekst altijd volledig op het scherm blijft. Gerenderd in `requestAnimationFrame` met `translate3d`. De pagina probeert portrait vast te zetten (`screen.orientation.lock`); Safari staat dat meestal niet toe, dat wordt stil genegeerd.
+- **Tekst:** server-gerenderd bij het laden en daarna elke 30 s opnieuw opgehaald via `GET /lab/text` (geen SSE, geen typmachine), gezet via `textContent`. Lege tekst: een vaag streepje. Mislukt ophalen: de vorige tekst blijft staan.
+- **`prefers-reduced-motion: reduce`:** geen Start-knop, geen sensor, tekst statisch.
+- Zelfde headers en CSP als `/lab` (nonce per response, `connect-src 'self'`, `noindex`, `no-store`). Code: `server/src/lab/beweeg.js`, tests: `server/test/lab-beweeg.test.js`. Log: `lab-mcp GET beweeg 200`.
+- **Caddy:** `/lab/beweeg` en `/lab/beweeg/` staan in de `@lab`-matcher (zie `server/deploy/Caddyfile.example`); zonder die regel valt het pad in de catch-all en geeft het 404.
+
 ## Code
 
 | Bestand | Wat |
 | --- | --- |
 | `server/src/lab/index.js` | startpunt, `127.0.0.1:8789` (systemd: `lab-mcp.service`) |
-| `server/src/lab/app.js` | HTTP: routes (`/lab`, `/lab/events`, `/lab/text`, `/mcp`), geheim, rate limit, body-limiet, logging |
+| `server/src/lab/app.js` | HTTP: routes (`/lab`, `/lab/beweeg`, `/lab/events`, `/lab/text`, `/mcp`), geheim, rate limit, body-limiet, logging |
 | `server/src/lab/mcp.js` | MCP/JSON-RPC: `initialize`, `ping`, `tools/list`, `tools/call`, notificaties |
 | `server/src/lab/page.js` | HTML-template met inline CSS, escaping, het live-script en de CSP met nonce |
+| `server/src/lab/beweeg.js` | HTML-template van `/lab/beweeg` (kantelpagina, inline CSS/JS) |
 | `server/src/lab/typewriter.js` | typmachine-kern (DOM-vrij, ingevoegd in het live-script) |
 | `server/src/lab/live.js` | SSE-hub voor `/lab/events`: eerste event, broadcast, heartbeat, limiet |
 | `server/src/lab/store.js` | lezen/schrijven van `text.txt` |
 | `server/test/lab.test.js` | tests (dummy-geheim, tijdelijke map) |
 | `server/test/lab-typewriter.test.js` | tests van het typmachine-effect |
+| `server/test/lab-beweeg.test.js` | tests van `/lab/beweeg` (HTTP + script tegen een nep-DOM) |
 
 Gebruikt alleen Node 22 zelf, geen extra dependencies, en raakt de marathon-API (8788) niet.
 
@@ -89,7 +102,7 @@ Gebruikt alleen Node 22 zelf, geen extra dependencies, en raakt de marathon-API 
    curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8789/mcp/x # 404
    ```
 4. Caddy: neem de blokken `@lab`, `@labEvents` (met `flush_interval -1`, anders buffert Caddy de stream) en `handle /mcp*` uit `server/deploy/Caddyfile.example` over (vóór de catch-all, zonder `forward_auth`, met `log_skip`; Caddy ≥ 2.8, anders `skip_log`) en `sudo systemctl reload caddy`.
-5. Cloudflare: `/lab`, `/lab/events`, `/lab/text` en `/mcp/*` mogen niet achter Access zitten en Claude moet `/mcp/*` kunnen bereiken (geen bot-challenge op dat pad).
+5. Cloudflare: `/lab`, `/lab/beweeg`, `/lab/events`, `/lab/text` en `/mcp/*` mogen niet achter Access zitten en Claude moet `/mcp/*` kunnen bereiken (geen bot-challenge op dat pad).
 6. `deploy.sh`: na `npm ci --omit=dev` ook `sudo systemctl restart lab-mcp`, met de sudo-regel `carl ALL=(root) NOPASSWD: /usr/bin/systemctl restart lab-mcp`.
 
 ## Lokaal
