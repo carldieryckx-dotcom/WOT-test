@@ -35,6 +35,9 @@ if (process.env.SERVE_STATIC === '1') {
   app.use('/finance/*', serveStatic({ root }));
   app.get('/jobs', (c) => c.redirect('/jobs/'));
   app.use('/jobs/*', serveStatic({ root }));
+  app.get('/interest', (c) => c.redirect('/interest/'));
+  app.get('/interest/inzendingen', (c) => c.redirect('/interest/inzendingen/'));
+  app.use('/interest/*', serveStatic({ root }));
   app.use('/fonts/*', serveStatic({ root }));
   console.warn(`Statische bestanden uit ${root} (SERVE_STATIC=1)`);
 }
