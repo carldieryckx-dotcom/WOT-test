@@ -11,6 +11,8 @@
 //   GET    /api/finance           FINANCE_FILE + manual balances merged (Access login only, see FINANCE.md)
 //   POST   /api/finance/balances  manual balance(s) { account_id, date, amount } (Access login only)
 //   GET    /api/jobs              JOBS_FILE as-is (Access login only, see JOBS.md)
+//   POST   /api/interest          one submission from /interest (≤16 KB, rate-limited, see INTEREST.md)
+//   GET    /api/interest/submissions[?format=csv]  all submissions (Access login only)
 //   DELETE /api/clouds/:id        remove a sky message (moderation, Access login only)
 //   /public-api/clouds*           public sky message board, see src/clouds.js (no login, bot-protected)
 
@@ -23,6 +25,7 @@ import { validateRun, validateSettings, isDate, InputError } from './validate.js
 import { parseGpx } from './gpx.js';
 import { manualAccountIds, mergeManualBalances, validateBalances } from './finance.js';
 import { registerClouds, isCrossSite } from './clouds.js';
+import { registerInterest } from './interest.js';
 
 export const DEFAULT_FINANCE_FILE = '/var/lib/finance/site-finance.json';
 export const DEFAULT_JOBS_FILE = '/var/lib/jobs/jobs.json';
@@ -112,6 +115,8 @@ export function createApp({ store, env = process.env, now = () => Date.now() }) 
   const result = ({ run, created }) => ({ run, created, skipped: !created });
 
   app.get('/api/auth-check', (c) => c.body(null, 204));
+
+  registerInterest(app, { store, now });
 
   // Private finance overview (FINANCE.md). The file is maintained by DRX outside the repo
   // and re-read on every request. Never log or echo its contents or any amounts.

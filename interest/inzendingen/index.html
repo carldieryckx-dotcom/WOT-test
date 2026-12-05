@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow, noarchive" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Inzendingen /interest – Indie Group (testversie)</title>
+  <link rel="icon" href="../assets/indie_black.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="../style.css?v=1" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <img class="logo" src="../assets/indie_black.svg" width="53" height="30" alt="Indie Group" />
+      <span class="badge">Testversie · beheer</span>
+    </div>
+  </header>
+
+  <main class="section section-form">
+    <div class="wrap">
+      <div class="admin-head">
+        <div>
+          <h1 class="admin-title">Inzendingen</h1>
+          <p class="muted" id="status" role="status" aria-live="polite">Inzendingen laden…</p>
+        </div>
+        <a class="btn btn-secondary" id="csv" href="/api/interest/submissions?format=csv" download>Download CSV</a>
+      </div>
+      <div class="banner" id="error" role="alert" hidden></div>
+      <div class="table-wrap" id="table-wrap" role="region" aria-labelledby="table-caption" tabindex="0" hidden>
+        <table>
+          <caption class="sr-only" id="table-caption">Inzendingen, nieuwste eerst</caption>
+          <thead>
+            <tr>
+              <th scope="col">Datum</th>
+              <th scope="col">Naam</th>
+              <th scope="col">Bedrijf</th>
+              <th scope="col">E-mail</th>
+              <th scope="col">Functie</th>
+              <th scope="col">Ambitie</th>
+              <th scope="col">Interessegebieden</th>
+              <th scope="col">Groeivragen</th>
+              <th scope="col">Budget</th>
+              <th scope="col">Timing</th>
+              <th scope="col">Wat wil je bereiken?</th>
+              <th scope="col">Toestemming</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <script type="module" src="admin.js?v=1"></script>
+</body>
+</html>

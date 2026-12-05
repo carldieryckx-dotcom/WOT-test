@@ -7,6 +7,10 @@
 //                     (account_id, date), POST /api/finance/balances upserts
 //   clouds – public sky messages (server/src/clouds.js); rows older than 24 h are purged
 //   cloud_nonces – used challenge tokens (single use), purged when expired
+//   interest_submissions – answers from the Indie Group test page /interest (INTEREST.md,
+//                     server/src/interest.js). Contains personal data (name, company, e-mail):
+//                     lives only in this file on the server, never in git or the webroot.
+//                     No IP address and no user agent are stored.
 
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
@@ -49,6 +53,21 @@ CREATE INDEX IF NOT EXISTS clouds_created ON clouds (created_at);
 CREATE TABLE IF NOT EXISTS cloud_nonces (
   nonce      TEXT PRIMARY KEY,
   expires_at INTEGER NOT NULL              -- epoch ms
+);
+CREATE TABLE IF NOT EXISTS interest_submissions (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at TEXT    NOT NULL,             -- ISO timestamp (UTC)
+  domains    TEXT    NOT NULL,             -- JSON: [{ id, topics: [..] }]
+  blockers   TEXT    NOT NULL,             -- JSON: [id, ..]
+  ambition   TEXT    NOT NULL,             -- groeien | investeren | beide
+  budget     TEXT,
+  timing     TEXT,
+  name       TEXT    NOT NULL,
+  company    TEXT    NOT NULL,
+  email      TEXT    NOT NULL,
+  role       TEXT,
+  message    TEXT,
+  consent    INTEGER NOT NULL              -- 1 = may be contacted
 );
 `;
 
@@ -101,7 +120,26 @@ function createStore(db) {
     cloudText: db.prepare('SELECT 1 FROM clouds WHERE lower(message) = lower(?) AND created_at >= ? LIMIT 1'),
     nonceUse: db.prepare('INSERT INTO cloud_nonces (nonce, expires_at) VALUES (?, ?) ON CONFLICT (nonce) DO NOTHING'),
     noncePurge: db.prepare('DELETE FROM cloud_nonces WHERE expires_at < ?'),
+    interestAdd: db.prepare(
+      'INSERT INTO interest_submissions (created_at, domains, blockers, ambition, budget, timing, name, company, email, role, message, consent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
+    ),
+    interestList: db.prepare('SELECT * FROM interest_submissions ORDER BY id DESC'),
   };
+  const toInterest = (r) => ({
+    id: Number(r.id),
+    createdAt: r.created_at,
+    domains: JSON.parse(r.domains),
+    blockers: JSON.parse(r.blockers),
+    ambition: r.ambition,
+    budget: r.budget ?? null,
+    timing: r.timing ?? null,
+    name: r.name,
+    company: r.company,
+    email: r.email,
+    role: r.role ?? null,
+    message: r.message ?? null,
+    consent: Boolean(r.consent),
+  });
   const toCloud = (r) => ({ id: Number(r.id), name: r.name, message: r.message, createdAt: Number(r.created_at) });
 
   /** Inserts one validated run. Returns { run, created }. A duplicate (date + distance) is skipped. */
@@ -186,6 +224,18 @@ function createStore(db) {
     useCloudNonce(nonce, expiresAt, now) {
       q.noncePurge.run(now);
       return Number(q.nonceUse.run(nonce, expiresAt).changes) > 0;
+    },
+    /** Stores one validated interest submission (see interest.js). Returns its id. */
+    addInterest(s) {
+      const row = q.interestAdd.get(
+        s.createdAt, JSON.stringify(s.domains), JSON.stringify(s.blockers), s.ambition, s.budget ?? null, s.timing ?? null,
+        s.name, s.company, s.email, s.role ?? null, s.message ?? null, s.consent ? 1 : 0,
+      );
+      return Number(row.id);
+    },
+    /** All interest submissions, newest first. */
+    listInterest() {
+      return q.interestList.all().map(toInterest);
     },
     close() {
       db.close();

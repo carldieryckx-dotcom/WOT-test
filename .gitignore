@@ -10,3 +10,6 @@ server/data/
 jobs-*.json
 jobs-*.csv
 !server/test/fixtures/jobs-sample.json
+# Inzendingen van /interest staan enkel in de SQLite-database op de server (zie INTEREST.md)
+interest-inzendingen*.csv
+interest-submissions*.json

@@ -27,6 +27,20 @@ carldrx.io {
 		}
 	}
 
+	# Indie Group testpagina (DGB-20, INTEREST.md): zelfde afscherming als /marathon.
+	# Ook /interest/inzendingen (beheer) valt hieronder. Cloudflare Access moet /interest eveneens afschermen.
+	# Voor een bestaande, live config: voeg ENKEL dit blok toe (vóór de catch-all handle).
+	handle /interest* {
+		forward_auth 127.0.0.1:8788 {
+			uri /api/auth-check
+		}
+		header Cache-Control "private, no-store"
+		header X-Robots-Tag "noindex"
+		file_server {
+			hide .git .github .gitignore server lib functions *.md
+		}
+	}
+
 	# Lab (carldrx.io/lab) + MCP-connector (carldrx.io/mcp/<geheim>) -> lab-mcp.service.
 	# Publiek (geen Cloudflare Access, geen forward_auth): het geheim zit in het pad of in een Bearer-header.
 	# Voor een bestaande, live config: voeg ENKEL deze blokken toe (vóór de catch-all handle).
