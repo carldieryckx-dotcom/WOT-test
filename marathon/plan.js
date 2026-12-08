@@ -152,11 +152,14 @@ function phaseList(n) {
 export const PHASE_LABELS = { base: 'Basis', build: 'Opbouw', peak: 'Piek', taper: 'Taper' };
 
 // --- Progression rules (issue #16) ---
-// Week 1 starts one regular step above currentWeeklyKm. After that a regular week may grow by
-// 10 %, but at least 2 km: at 8 km/week 10 % is only 800 m, so the floor keeps the build-up moving
-// with one extra short jog per week. Every 4th week in base/build is a cutback (80 %).
+// Week 1 starts a small step (10 %, at least FIRST_STEP_MIN_KM) above currentWeeklyKm. After that
+// a regular week may grow by 10 %, but at least STEP_MIN_KM: at a low base 10 % is only a few
+// hundred metres, and with 2 km a week a runner starting at 8 km/week only reaches ~40 km and a
+// 21 km long run by race day. 3 km a week lets the longest run reach ~28 km, the usual marathon
+// minimum (28–32 km or 2,5–3 hours). Every 4th week (not in the taper) is a cutback (80 %).
 export const STEP_PCT = 0.1;
-export const STEP_MIN_KM = 2;
+export const STEP_MIN_KM = 3;
+export const FIRST_STEP_MIN_KM = 2;
 export const CUTBACK_FACTOR = 0.8;
 export const MIN_RUN_KM = 2;   // shortest planned run
 export const MIN_LONG_KM = 4;  // shortest long run
@@ -167,8 +170,9 @@ export const TAPER = { 2: { vol: 0.75, long: 0.8 }, 1: { vol: 0.55, long: 0.55 }
 
 // --- Long run and intensity rules (coach review, 29/11) ---
 // Share of the weekly volume the long run may take (+1 km), by runs per week: with fewer runs
-// the long run is necessarily a bigger part of the week, but never half the week at 4+ runs.
-export const LONG_SHARE = { 3: 0.5, 4: 0.45, 5: 0.4, 6: 0.35 };
+// the long run is necessarily a bigger part of the week (with 3 runs up to 60 %, so it can reach
+// ~28 km on a ~50 km week), but never half the week at 4+ runs.
+export const LONG_SHARE = { 3: 0.6, 4: 0.45, 5: 0.4, 6: 0.35 };
 // No long run longer than ~3 hours at the middle of the long-run pace range: beyond that the
 // recovery cost rises sharply while the training effect hardly grows.
 export const LONG_MAX_MINUTES = 180;
@@ -176,6 +180,8 @@ export const LONG_MAX_MINUTES = 180;
 // after one gets a medium long run (75 %), so the plan holds a few big runs instead of a streak.
 export const BIG_LONG_FRACTION = 0.9;
 export const MEDIUM_LONG_FACTOR = 0.75;
+// Longest other (non-long) run in a medium-long week, so the week still adds up to its volume.
+export const MAX_OTHER_RUN_KM = 14;
 
 /** Riegel: equivalent time over `toKm` for a time `sec` over `fromKm`. */
 export const riegel = (sec, fromKm, toKm) => sec * (toKm / fromKm) ** 1.06;
@@ -266,12 +272,17 @@ export function buildPlan(rawSettings) {
       lastWasBig = false;
     } else {
       const ceiling = Math.max(s.peakWeeklyKm, lastVol);
-      vol = Math.max(minWeek, floor05(Math.min(maxNextWeekKm(lastVol), ceiling)));
+      const step = i === 0 ? lastVol + Math.max(lastVol * STEP_PCT, FIRST_STEP_MIN_KM) : maxNextWeekKm(lastVol);
+      vol = Math.max(minWeek, floor05(Math.min(step, ceiling)));
       long = i === 0 ? s.currentLongRunKm : Math.min(lastLong + 2, longTimeCapKm);
       long = Math.max(MIN_LONG_KM, floor05(Math.min(long, longCap(vol))));
       if (lastWasBig && isBigLong(long)) {
         // Medium long run after a big one; lastLong stays, so next week can go big again.
-        long = Math.max(MIN_LONG_KM, floor05(lastLong * MEDIUM_LONG_FACTOR));
+        // At least what the other runs cannot carry (each at most MAX_OTHER_RUN_KM), but still
+        // below a big long run.
+        const carry = floor05(vol - k * MAX_OTHER_RUN_KM);
+        long = Math.max(MIN_LONG_KM, Math.min(Math.max(floor05(lastLong * MEDIUM_LONG_FACTOR), carry),
+          Math.ceil(BIG_LONG_FRACTION * longTimeCapKm * 2) / 2 - 0.5));
         lastWasBig = false;
       } else {
         lastLong = long;

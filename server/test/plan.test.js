@@ -252,3 +252,18 @@ test('live: twee krachtsessies per week die niet als loopje tellen', () => {
     }
   }
 });
+
+test('live: langste loop haalt 28 km (≈ 3 uur), 3 tot 5 weken voor de race', () => {
+  const { weeks } = buildPlan(LIVE);
+  const longs = weeks.slice(0, -1).map(longOf);
+  const max = Math.max(...longs);
+  assert.ok(max >= 28, `langste loop ${max} km`);
+  const weeksBefore = weeks.length - 1 - longs.lastIndexOf(max);
+  assert.ok(weeksBefore >= 3 && weeksBefore <= 5, `langste loop ${weeksBefore} weken voor de race`);
+});
+
+test('live: week 1 stijgt hoogstens 2 km, daarna mag het 3 km per week', () => {
+  const { weeks } = buildPlan(LIVE);
+  assert.ok(weeks[0].plannedKm <= LIVE.currentWeeklyKm + 2);
+  assert.ok(weeks[1].plannedKm - weeks[0].plannedKm <= 3);
+});
