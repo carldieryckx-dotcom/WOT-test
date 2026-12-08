@@ -44,6 +44,17 @@ test('homepage: static hello world with links, no live features', () => {
   assert.deepEqual([...new Set(urls)], ['https://www.linkedin.com/in/carldieryckx']);
 });
 
+test('homepage: footer links to /pong between marketing land and linkedin', () => {
+  const footer = home.match(/<footer>([\s\S]*?)<\/footer>/);
+  assert.ok(footer, 'footer found');
+  assert.match(footer[1], /<a href="\/pong">pong<\/a>/);
+  const sep = '<span class="sep" aria-hidden="true">·</span>';
+  assert.ok(
+    footer[1].includes('<a href="/marketingland/">marketing land</a>' + sep + '<a href="/pong">pong</a>' + sep + '<a href="https://www.linkedin.com/in/carldieryckx"'),
+    'pong sits between marketing land and linkedin with the same separator',
+  );
+});
+
 test('homepage: hello world typography matches /lab (small, minimal)', () => {
   const css = home.match(/<style>([\s\S]*?)<\/style>/)[1];
   const rule = (sel) => {
